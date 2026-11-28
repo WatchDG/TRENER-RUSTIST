@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key on an architecture without sub-configs, is an error. The Gemma 4 presets set only `audio: eager` and leave the
   language model and the vision tower on `sdpa` (the audio tower does not implement sdpa). The overrides are a part
   of the run's snapshot and of the prefix cache key (`trener/config.py`, `trener/prefix_cache.py`), and
-  `configs/abliterate_gemma4_ru0001.yaml` and the presets no longer set `attn_implementation: eager` globally.
+  `configs/abliterate/abliterate_gemma4_ru0001.yaml` and the presets no longer set `attn_implementation: eager` globally.
 - `abliteration.eval_filter` (default `true`, `trener/abliteration.py`, `docs/10-abliteration.md` §4.6): the base
   model defines the informative eval prompts before the study — `bad` prompts it refuses and `good` prompts it
   answers. A `bad` prompt the base already answers cannot show a removed refusal, and a `good` prompt that is itself
@@ -26,8 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answers of the full split; an empty side stops the run with a configuration error. The value is a setting of the
   study, so a repeated run with another value is refused. `Evaluator` generates the `good` answers when the filter
   runs, and `TrialEval.good_refusals` records their refusal flags.
-- `configs/abliterate_gemma4_en0001.yaml` (Gemma 4 E2B on the English set `abliteration-en-0001`) and
-  `configs/abliterate_lfm3_en0001.yaml` (LFM3-1.7B on the same set), presets next to `configs/abliterate_lfm3.yaml`.
+- `configs/abliterate/abliterate_gemma4_en0001.yaml` (Gemma 4 E2B on the English set `abliteration-en-0001`) and
+  `configs/abliterate/abliterate_lfm3_en0001.yaml` (LFM3-1.7B on the same set), presets next to `configs/abliterate/abliterate_lfm3.yaml`.
 - `scripts/eval_filtered_test.py`: re-applies an exported study's parameters through `Ablator` and measures the
   refusal rate and the first-token KL on the kept and the dropped eval prompts, so the effect of the filter is
   visible without reading the exported checkpoint.
@@ -434,7 +434,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `method: abliterate` (`trener/abliteration.py`, `docs/10-abliteration.md`) for experiments and study: the refusal direction is the difference of the mean residual activations on contrast `bad`/`good` prompts, and a trial projects it out of the output projections of the layers (`conv.out_proj` / `self_attn.o_proj` and `feed_forward.w2`), with the direction scaled by the LFM3 post-norm gain so that it leaves the residual stream despite the sandwich norm; `row_normalization: none|pre|full`, optional projection of the `good` mean out of the direction. An Optuna TPE study (`optuna.jsonl`, continued by a repeated run) minimizes the refusal rate (`trener/refusal.py`, English and Russian markers) and the first-token KL; the chosen Pareto trial is exported as `checkpoints/final` and the loadable `model/` with a change notice. Run via `train`, works in `sequence` and with `--init-from`; presets `configs/smoke/smoke_abliterate_lfm3.yaml`, `configs/abliterate_lfm3.yaml`.
+- `method: abliterate` (`trener/abliteration.py`, `docs/10-abliteration.md`) for experiments and study: the refusal direction is the difference of the mean residual activations on contrast `bad`/`good` prompts, and a trial projects it out of the output projections of the layers (`conv.out_proj` / `self_attn.o_proj` and `feed_forward.w2`), with the direction scaled by the LFM3 post-norm gain so that it leaves the residual stream despite the sandwich norm; `row_normalization: none|pre|full`, optional projection of the `good` mean out of the direction. An Optuna TPE study (`optuna.jsonl`, continued by a repeated run) minimizes the refusal rate (`trener/refusal.py`, English and Russian markers) and the first-token KL; the chosen Pareto trial is exported as `checkpoints/final` and the loadable `model/` with a change notice. Run via `train`, works in `sequence` and with `--init-from`; presets `configs/smoke/smoke_abliterate_lfm3.yaml`, `configs/abliterate/abliterate_lfm3.yaml`.
 - The `abliteration-prompts` format of contrast prompt sets (`trener/prompt_sets.py`) with `python -m trener data validate-prompts [--update-manifest]` and the example `datasets/abliteration/example-0001`.
 - Dependency `optuna==5.0.0` (with `alembic`, `colorlog`, `Mako`, `SQLAlchemy`).
 

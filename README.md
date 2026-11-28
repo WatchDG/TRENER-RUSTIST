@@ -126,8 +126,8 @@ built by the checkpoint's code (`trust_remote_code`), Spark2_5 by the pipeline's
 `transformers`, LFM3-VL and LFM3-Omni by the checkpoint's code through `AutoModelForImageTextToText`,
 SenseNova-Loop by the checkpoint's code through `AutoModelForCausalLM` (`trener/architectures/sensenova_loop.py`:
 a looped Qwen3.5 decoder, mHC, images with multimodal RoPE; a packed row is one forward per document), Gemma 4 by
-`transformers` (`trener/architectures/gemma4.py`: per-layer embeddings, images and audio; the cache-sharing layers keep
-their key and value projections for training). The token that closes an
+`transformers` (`trener/architectures/gemma4.py`: per-layer embeddings, images and audio; the KV-sharing layers keep
+frozen key and value projections matching the checkpoint keys). The token that closes an
 assistant turn is read off the model's chat template and used as EOS (`trener/chat_format.py`): in MiniCPM5 it is
 `<|im_end|>`, not the checkpoint's `</s>`.
 

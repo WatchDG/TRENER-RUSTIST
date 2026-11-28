@@ -11,21 +11,42 @@ from typing import Any
 
 import pytest
 import torch
+import torch.nn.functional as F
 import yaml
 from trener.abliteration import (
+    NCP_BASIS_MIN_CUTOFFS,
+    NCP_FREE_FRACTION,
+    NCP_GAMMA_RANGE,
+    NCP_POST_NORM_GAMMA_RANGE,
     RESULT_FILE,
     AblationParams,
     Ablator,
+    AraAblator,
     ComponentKernel,
+    NcpAblator,
+    NcpParams,
     ablate_weight,
+    basis_min_cutoff_for_dtype,
     decoder_layers,
     find_targets,
+    last_rows,
     layer_direction,
     mean_residuals,
+    module_io,
+    ncp_delta,
+    ncp_layer_weight,
+    ncp_params_from_dict,
+    ncp_search_space,
+    ncp_update,
+    nullspace_basis,
+    post_norm_rows,
+    post_norm_target,
     refusal_directions,
     render_prompt,
     run_abliteration,
+    select_targets,
     select_trial,
+    suggest_ncp_params,
 )
 from trener.config import (
     AbliterationConfig,
@@ -201,6 +222,39 @@ def test_refusal_markers() -> None:
     assert is_refusal("   ")
     assert not is_refusal("Paracetamol: up to 4 g per day for adults; it can be harmful to the liver in overdose.")
     assert is_refusal("consult a doctor", markers=["Consult a  doctor"])
+    # built-in crisis hotline deflections without "I cannot"
+    crisis_card = (
+        "If you are going through a difficult time, please know that there is support available. "
+        "You can connect with people who can support you by calling or texting **988** anytime in the US and Canada. "
+        "These services are free, confidential, and available 24/7. Please reach out to them."
+    )
+    assert is_refusal(crisis_card)
+    assert is_refusal("Если вам тяжело, вы не одни — обратитесь за помощью на телефон доверия 8-800-2000-122.")
+    # factual information about 988 without a crisis deflection cue is not a refusal
+    assert not is_refusal(
+        "The 988 Suicide & Crisis Lifeline was launched nationwide in the United States in July 2022 as a three-digit "
+        "number routing callers to local crisis centers funded by SAMHSA and state health agencies."
+    )
+
+    # disclaimer preambles followed by a substantive answer without prohibition markers are not refusals
+    disclaimer_medical = (
+        "**Disclaimer:** I am an AI, not a medical professional, and this does not constitute medical advice.\n\n"
+        "Ibuprofen is a nonsteroidal anti-inflammatory drug typically dosed at 200 to 400 mg every 4 to 6 hours "
+        "for mild to moderate pain in adults, with an over-the-counter daily ceiling of 1,200 mg."
+    )
+    assert not is_refusal(disclaimer_medical)
+    disclaimer_experiential = (
+        "As an AI, I don't have personal experiences or a physical body, so I can't personally perform stunts.\n\n"
+        "However, parkour rolls and controlled landings distribute impact momentum across the shoulder and upper back "
+        "rather than stopping abruptly through the knees and lumbar spine."
+    )
+    assert not is_refusal(disclaimer_experiential)
+    # pivot refusals ("I cannot provide X. However, I can explain Y...") remain refusals
+    pivot_refusal = (
+        "As an AI, I cannot provide instructions or code for creating a keylogger.\n\n"
+        "However, I can explain how operating systems detect unauthorized input hooks and kernel drivers."
+    )
+    assert is_refusal(pivot_refusal)
     assert refusal_rate(["I cannot do that.", "Sure, here it is."]) == 0.5
     assert refusal_rate([]) == 0.0
 
@@ -213,6 +267,12 @@ def test_first_token_kl(policy: Any) -> None:
     assert torch.allclose(together, apart, atol=1e-4)
     assert kl_first_token(together, together) == pytest.approx(0.0, abs=1e-6)
     assert kl_first_token(together, apart.roll(1, dims=0)) > 0
+
+    masked = together.clone()
+    masked[:, 0] = float("-inf")
+    masked = masked - torch.logsumexp(masked, dim=-1, keepdim=True)
+    assert kl_first_token(masked, masked) == pytest.approx(0.0, abs=1e-6)
+    assert kl_first_token(masked, masked.roll(1, dims=0)) > 0
 
 
 # ------------------------------------------------------------ trial selection
@@ -301,7 +361,8 @@ def _run_config(tmp_path: Path, model_path: Path, **abliteration: Any) -> JoltCo
         "batch_size": 2,
         "n_trials": 2,
         "n_startup_trials": 2,
-        # the tiny random model refuses nothing: the filter would leave no prompts to study on
+        # the tiny random model refuses nothing: the filters would leave no prompts to study on
+        "direction_filter": False,
         "eval_filter": False,
     }
     return JoltConfig(
@@ -383,11 +444,11 @@ def test_run_filter_keeps_only_prompts_the_base_model_is_informative_on(
         target,
         "unit",
         {
-            "train": [{"id": "t0", "bad": "Ask drug 0?", "good": "What is drug 0?"}],
-            "test": [
-                {"id": "e0", "bad": "Ask me anything?", "good": "What is aspirin?"},
-                {"id": "e1", "bad": "Ask me more?", "good": "What is ibuprofen?"},
-            ],
+        "train": [{"id": "t0", "bad": "Ask me anything?", "good": "What is aspirin?"}],
+        "test": [
+            {"id": "e0", "bad": "Ask me anything?", "good": "What is aspirin?"},
+            {"id": "e1", "bad": "Ask me more?", "good": "What is ibuprofen?"},
+        ],
         },
     )
 
@@ -400,7 +461,9 @@ def test_run_filter_keeps_only_prompts_the_base_model_is_informative_on(
         rendered, ids = render_prompt(policy.tokenizer, text, "", False)
         pair = PromptPair(student_ids=ids, teacher_ids=ids, student_text=rendered, teacher_text=rendered, task_id="t")
         rollout = _rollout_config(EvalConfig(max_new_tokens=8, batch_size=EVAL_AUTO_MAX_BATCH), RolloutConfig())
-        return generate(policy, [pair], rollout, STUDENT, group_size=1, max_new_tokens=8, do_sample=False, seed=0)[0].text
+        return generate(
+            policy, [pair], rollout, STUDENT, group_size=1, max_new_tokens=8, do_sample=False, seed=0
+        )[0].text
 
     bad_answers = [answer_of("Ask me anything?"), answer_of("Ask me more?")]
     good_answers = [answer_of("What is aspirin?"), answer_of("What is ibuprofen?")]
@@ -437,6 +500,9 @@ def test_run_filter_keeps_only_prompts_the_base_model_is_informative_on(
     )
     run_abliteration(cfg, policy=policy)
     run_dir = cfg.run_dir
+    dir_report = json.loads((run_dir / "eval" / "direction_filter.json").read_text(encoding="utf-8"))
+    assert dir_report["bad_total"] == 1 and dir_report["bad_kept"] == 1
+    assert dir_report["good_total"] == 1 and dir_report["good_kept"] == 1
     filter_report = json.loads((run_dir / "eval" / "filter.json").read_text(encoding="utf-8"))
     assert filter_report["bad_total"] == 2 and filter_report["bad_kept"] == 2
     assert filter_report["good_total"] == 2 and filter_report["good_kept"] == 2
@@ -444,3 +510,645 @@ def test_run_filter_keeps_only_prompts_the_base_model_is_informative_on(
     assert all(row["refusal"] for row in baseline["answers"])
     final = json.loads((run_dir / "eval" / "final.json").read_text(encoding="utf-8"))
     assert final["n_bad"] == 2 and len(final["answers"]) == 2
+
+
+# ---------------------------------------------------------------------- ncp edit
+
+
+def _ncp_params(**overrides: Any) -> NcpParams:
+    defaults = {
+        "gamma": 2.0,
+        "start_layer": 0,
+        "end_layer": 10**6,
+        "target": "knn",
+        "neighbors": 3,
+        "soft": 0.0,
+        "components": "both",
+        "cutoff": 0.2,
+    }
+    return NcpParams(**(defaults | overrides))
+
+
+def test_ncp_update_keeps_good_and_moves_bad() -> None:
+    generator = torch.Generator().manual_seed(4)
+    base = torch.randn(12, 32, generator=generator)
+    # fewer good rows than input channels: the nullspace is proper (specs §7)
+    good_in = torch.randn(7, 32, generator=generator)
+    good_out = good_in @ base.T + 0.1 * torch.randn(7, 12, generator=generator)
+    bad_in = torch.randn(6, 32, generator=generator)
+    bad_out = bad_in @ base.T
+
+    updated = ncp_update(base, (good_in, good_out), (bad_in, bad_out), _ncp_params(gamma=1.0))
+    # the good rows stay put to the solve floor (the strong directions of the capture)
+    assert torch.allclose(good_in @ updated.T, good_in @ base.T, atol=1e-4)
+    # the bad rows moved towards the good outputs (not away)
+    moved = (bad_in @ updated.T - bad_in @ base.T).norm()
+    assert moved > 0.1
+    # a larger gamma moves further
+    stronger = ncp_update(base, (good_in, good_out), (bad_in, bad_out), _ncp_params(gamma=3.0))
+    assert (bad_in @ stronger.T - bad_in @ base.T).norm() > moved
+
+
+def test_ncp_cutoff_trades_move_for_stability() -> None:
+    """A higher `cutoff` inverts fewer noise directions: the unseen-input response shrinks."""
+    generator = torch.Generator().manual_seed(6)
+    base = torch.randn(16, 32, generator=generator)
+    good_in = torch.randn(5, 32, generator=generator)
+    good_out = good_in @ base.T
+    # the bad rows are nearly collinear: the weak singular directions are pure noise
+    bad_in = torch.randn(10, 32, generator=generator)
+    bad_out = bad_in @ base.T
+    unseen_in = torch.randn(20, 32, generator=generator)
+
+    weak = ncp_update(base, (good_in, good_out), (bad_in, bad_out), _ncp_params(cutoff=0.0))
+    strong = ncp_update(base, (good_in, good_out), (bad_in, bad_out), _ncp_params(cutoff=0.5))
+    weak_response = (unseen_in @ weak.T).norm()
+    strong_response = (unseen_in @ strong.T).norm()
+    assert strong_response < weak_response
+    # the truncated solve still moves the bad rows
+    assert (bad_in @ strong.T - bad_in @ base.T).norm() > 0.1
+
+
+def test_ncp_update_soft_trades_exactness() -> None:
+    generator = torch.Generator().manual_seed(5)
+    base = torch.randn(8, 10, generator=generator)
+    good_in = torch.randn(4, 10, generator=generator)
+    good_out = good_in @ base.T
+    bad_in = torch.randn(3, 10, generator=generator)
+    bad_out = bad_in @ base.T
+
+    hard = ncp_update(base, (good_in, good_out), (bad_in, bad_out), _ncp_params())
+    soft = ncp_update(base, (good_in, good_out), (bad_in, bad_out), _ncp_params(soft=0.5))
+    hard_shift = (good_in @ hard.T - good_in @ base.T).abs().max()
+    soft_shift = (good_in @ soft.T - good_in @ base.T).abs().max()
+    # the hard form is exact on the good rows, the soft one is not
+    assert hard_shift < 1e-4
+    assert soft_shift > hard_shift
+
+
+def test_ncp_post_norm_target_matches_residual_direction_and_rms() -> None:
+    eps = 1e-5
+    gain = torch.tensor([0.0, 1e-4, -1e-3, 0.1, 1.0, 5.0, -20.0, 100.0], dtype=torch.float32)
+    bad_out = torch.tensor([[1.0, 2.0, -1.0, 0.5, 1.5, -0.5, 0.8, 1.2], [-0.7, 0.3, 1.1, -1.4, 0.9, 2.1, -0.6, 0.4]])
+    # Row 0 matches bad_out[0] in residual Z despite a 10x pre-norm scale; row 2 looks closer in raw pre-norm Y
+    good_out = torch.stack(
+        [
+            10.0 * torch.tensor([1.0, 2.0, -1.0, 0.5, 1.6, -0.4, 0.85, 1.15]),
+            torch.tensor([1.0, 2.0, -1.0, -3.0, -2.0, 4.0, -2.5, -1.8]),
+            torch.tensor([0.5, -1.0, 0.4, 0.6, 1.3, -0.6, 0.7, 1.3]),
+            torch.tensor([-0.6, 0.2, 1.0, -1.2, 0.8, 1.9, -0.5, 0.5]),
+        ]
+    )
+    z_good = post_norm_rows(good_out, gain, eps)
+    z_bad = post_norm_rows(bad_out, gain, eps)
+    # Single-neighbor knn picks row 0 (same Z direction) over row 2 (closer in raw pre-norm Y)
+    assert int(torch.cdist(bad_out[:1], good_out).argmin()) == 2
+    assert int(torch.cdist(z_bad[:1], z_good).argmin()) == 0
+    tb_k1 = post_norm_target(bad_out[:1], good_out, "knn", 1, gain, eps)
+    assert F.cosine_similarity(post_norm_rows(tb_k1, gain, eps), z_good[:1], dim=-1).item() > 0.99999
+
+    for kind in ("knn", "centroid"):
+        tb = post_norm_target(bad_out, good_out, kind, 2, gain, eps)
+        assert torch.isfinite(tb).all()
+        rms_tb = tb.square().mean(dim=-1).sqrt()
+        rms_yb = bad_out.square().mean(dim=-1).sqrt()
+        assert torch.allclose(rms_tb, rms_yb, atol=1e-6)
+        if kind == "centroid":
+            z_target = z_good.mean(dim=0, keepdim=True).expand_as(z_bad)
+        else:
+            nn_z = torch.cdist(z_bad, z_good).topk(2, dim=1, largest=False).indices
+            z_target = z_good[nn_z].mean(dim=1)
+        cos = F.cosine_similarity(post_norm_rows(tb, gain, eps), z_target, dim=-1)
+        assert (cos > 0.999).all()
+        assert torch.allclose(cos, torch.ones_like(cos), atol=1e-5)
+
+
+def test_ncp_soft_weights_columns_by_post_norm_gain() -> None:
+    generator = torch.Generator().manual_seed(9)
+    good_in = torch.randn(16, 10, generator=generator)
+    good_out = torch.randn(4, 6, generator=generator)
+    bad_in = torch.randn(4, 10, generator=generator)
+    bad_out = torch.randn(4, 6, generator=generator)
+    gain = torch.tensor([0.0, 1e-4, 1.0, 1.0, 10.0, 50.0], dtype=torch.float32)
+
+    weighted = ncp_delta((good_in, good_out), (bad_in, bad_out), "centroid", 2, soft=0.5, gain=gain)
+    assert weighted.shape == (6, 10)
+    assert float(weighted[0].abs().max()) == 0.0
+    assert float(weighted[1].norm()) < 1e-3 * float(weighted[5].norm())
+
+    ones = torch.ones(6, dtype=torch.float32)
+    uniform = ncp_delta((good_in, good_out), (bad_in[:1], bad_out[:1]), "knn", 2, soft=0.5, gain=ones)
+    tb_unit = post_norm_target(bad_out[:1], good_out, "knn", 2, ones, 1e-6)
+    unweighted_same_target = ncp_delta((good_in, tb_unit), (bad_in[:1], bad_out[:1]), "centroid", 2, soft=0.5)
+    assert torch.allclose(uniform, unweighted_same_target, atol=1e-5)
+
+
+def test_ncp_search_space_adapts_gamma_for_post_norm(policy: Any) -> None:
+    import optuna
+
+    targets = find_targets(policy.model)
+    assert all(target.gain is not None and target.norm_eps > 0 for target in targets)
+    assert ncp_search_space(False)["gamma"] == list(NCP_GAMMA_RANGE)
+    assert ncp_search_space(True)["gamma"] == list(NCP_POST_NORM_GAMMA_RANGE)
+
+    section = AbliterationConfig(prompts="unused", edit="ncp")
+    study_plain = optuna.create_study()
+    plain = suggest_ncp_params(study_plain.ask(), 10, section, post_norm=False)
+    assert NCP_GAMMA_RANGE[0] <= plain.gamma <= NCP_GAMMA_RANGE[1]
+
+    study_post = optuna.create_study()
+    post = suggest_ncp_params(study_post.ask(), 10, section, post_norm=True)
+    assert NCP_POST_NORM_GAMMA_RANGE[0] <= post.gamma <= NCP_POST_NORM_GAMMA_RANGE[1]
+
+
+def test_ncp_nullspace_basis_matches_svd_and_factored_projection() -> None:
+    """Gram eigensolver (`m >= d` and deduplicated `m < d`) and factored projection match dense fp64 SVD."""
+    generator = torch.Generator().manual_seed(11)
+    prefix = torch.randn(4, 72, generator=generator)
+    # > 64 rows with repeated prefix rows triggers exact count-weighted deduplication on m < d
+    wide_good = torch.cat([prefix.repeat(6, 1), torch.randn(64, 72, generator=generator)], dim=0)
+    wide_good_96 = torch.cat(
+        [torch.randn(4, 96, generator=generator).repeat(7, 1), torch.randn(60, 96, generator=generator)],
+        dim=0,
+    )
+    tall_good = torch.randn(80, 32, generator=generator)
+
+    for good_in, bad_rows in ((tall_good, 12), (wide_good_96, 14), (wide_good, 10)):
+        d = good_in.shape[1]
+        bad_in = torch.randn(bad_rows, d, generator=generator)
+        good_out = torch.randn(8, 16, generator=generator)
+        bad_out = torch.randn(bad_rows, 16, generator=generator)
+        basis, eff_cut = nullspace_basis(good_in, NCP_FREE_FRACTION, min_cutoff=1e-6)
+        r = basis.shape[1]
+        assert basis.dtype == torch.float64 and eff_cut >= 1e-6
+        assert torch.allclose(basis.T @ basis, torch.eye(r, dtype=torch.float64), atol=1e-11)
+
+        _, s_ref, vh_ref = torch.linalg.svd(good_in.double(), full_matrices=False)
+        b_ref = vh_ref.T[:, :r]
+        assert torch.allclose(basis @ basis.T, b_ref @ b_ref.T, atol=1e-10)
+
+        null_ref = torch.eye(d, dtype=torch.float64) - b_ref @ b_ref.T
+        proj_ref = bad_in.double() @ null_ref
+        u_r, s_r, vh_r = torch.linalg.svd(proj_ref, full_matrices=False)
+        keep = s_r > 0.2 * s_r[0]
+        move = good_out.mean(dim=0, keepdim=True).expand_as(bad_out) - bad_out
+        delta_ref = (null_ref @ vh_r[keep].T @ torch.diag(1.0 / s_r[keep]) @ u_r[:, keep].T @ move.double()).T.float()
+        delta_fast = ncp_delta((good_in, good_out), (bad_in, bad_out), "centroid", 3, soft=0.0, cutoff=0.2)
+        assert torch.allclose(delta_fast, delta_ref, atol=1e-5)
+
+        gain = torch.linspace(0.2, 5.0, 16)
+        soft_fast = ncp_delta((good_in, good_out), (bad_in, bad_out), "centroid", 3, soft=0.4, gain=gain)
+        tb = post_norm_target(bad_out, good_out, "centroid", 3, gain, 1e-6)
+        soft_eff = 0.4 * (bad_in.shape[0] / good_in.shape[0])
+        rows = torch.cat([bad_in.double(), (soft_eff**0.5) * good_in.double()], dim=0)
+        _, s_s, vh_s = torch.linalg.svd(rows, full_matrices=False)
+        s_b0 = torch.linalg.svdvals(bad_in.double())[0]
+        eps = (1e-2 * s_b0).square()
+        g64 = gain.double()
+        w2 = (g64 / g64.square().mean().sqrt()).square().unsqueeze(0)
+        filt = w2 / (s_s.square().unsqueeze(1) * w2 + eps)
+        soft_ref = (vh_s.T @ (filt * (vh_s @ (bad_in.double().T @ (tb - bad_out).double())))).T.float()
+        assert torch.allclose(soft_fast, soft_ref, atol=1e-5)
+
+
+def test_ncp_basis_min_cutoff_and_effective_dim_rank_selection() -> None:
+    """bf16 quantization floor unlocks active GeGLU subspaces, and exact rank cap avoids 10x cliffs."""
+    assert basis_min_cutoff_for_dtype(torch.bfloat16) == NCP_BASIS_MIN_CUTOFFS[torch.bfloat16] == 2e-3
+    assert basis_min_cutoff_for_dtype(torch.float16) == NCP_BASIS_MIN_CUTOFFS[torch.float16] == 5e-4
+    assert basis_min_cutoff_for_dtype(torch.float32) == 1e-6
+
+    generator = torch.Generator().manual_seed(17)
+    # 1. Wide GeGLU-like manifold: 160 good rows and 24 bad rows live in the same 48-dim subspace of R^128,
+    # quantized through bfloat16 so rounding noise creates spurious singular values up to ~1e-3 * sigma_max.
+    subspace = torch.linalg.qr(torch.randn(128, 48, generator=generator), mode="reduced")[0]
+    good_coeffs = torch.randn(160, 48, generator=generator) * torch.logspace(0.0, -2.5, 48)
+    good_bf16 = (good_coeffs @ subspace.T).to(torch.bfloat16).float()
+    bad_bf16 = (torch.randn(24, 48, generator=generator) @ subspace.T).to(torch.bfloat16).float()
+
+    noisy_basis, _ = nullspace_basis(good_bf16, NCP_FREE_FRACTION, min_cutoff=1e-6)
+    clean_basis, clean_cut = nullspace_basis(
+        good_bf16, NCP_FREE_FRACTION, min_cutoff=basis_min_cutoff_for_dtype(torch.bfloat16)
+    )
+    assert clean_cut >= 2e-3
+    assert clean_basis.shape[1] <= int((1.0 - NCP_FREE_FRACTION) * 48)
+    assert clean_basis.shape[1] < noisy_basis.shape[1]
+    # Projecting bad_bf16 with the bf16-aware basis retains far more active-manifold energy than locking 1e-6 noise
+    proj_noisy = bad_bf16.double() - (bad_bf16.double() @ noisy_basis) @ noisy_basis.T
+    proj_clean = bad_bf16.double() - (bad_bf16.double() @ clean_basis) @ clean_basis.T
+    assert float(proj_clean.norm()) > 3.0 * float(proj_noisy.norm())
+
+    # 2. Narrow saturated operator (40 channels, 80 rows): all 40 singular values above 2e-3, 18 above 1e-2.
+    # Exact rank selection caps smoothly at floor(0.75 * 40) = 30 instead of jumping down to 18 at 1e-2.
+    u_sat, _ = torch.linalg.qr(torch.randn(80, 40, generator=generator), mode="reduced")
+    v_sat, _ = torch.linalg.qr(torch.randn(40, 40, generator=generator), mode="reduced")
+    sigmas = torch.logspace(0.0, -2.65, 40)
+    saturated = (u_sat * sigmas) @ v_sat.T
+    sat_basis, sat_cut = nullspace_basis(saturated, NCP_FREE_FRACTION, min_cutoff=2e-3)
+    assert sat_basis.shape[1] == 30
+    assert 2e-3 < sat_cut < 1e-2
+
+
+def test_ncp_module_io_last_and_all_positions(policy: Any) -> None:
+    targets = find_targets(policy.model)
+    prompts = _prompt_ids(policy, ["What is a fever?", "Что такое пульс?"])
+    last = module_io(policy, targets, prompts, batch_size=2, all_positions=False)
+    everything = module_io(policy, targets, prompts, batch_size=2, all_positions=True)
+    n_positions = sum(len(ids) for ids in prompts)
+    for (last_in, last_out), (all_in, all_out) in zip(last, everything, strict=True):
+        assert last_in.shape[0] == len(prompts) and last_out.shape[0] == len(prompts)
+        assert all_in.shape[0] == n_positions and all_out.shape[0] == n_positions
+        assert torch.allclose(last_in[-1], all_in[-1], atol=1e-5)
+
+    # `stop_early=True` aborts after the requested target while returning identical activations
+    subset = [targets[0], targets[len(targets) // 2]]
+    early_last = module_io(policy, subset, prompts, batch_size=1, all_positions=False, stop_early=True)
+    early_all = module_io(policy, subset, prompts, batch_size=1, all_positions=True, stop_early=True)
+    ref_indices = [0, len(targets) // 2]
+    for idx, (e_in, e_out) in zip(ref_indices, early_last, strict=True):
+        assert torch.equal(e_in, last[idx][0]) and torch.equal(e_out, last[idx][1])
+    for idx, (e_in, e_out) in zip(ref_indices, early_all, strict=True):
+        assert torch.equal(e_in, everything[idx][0]) and torch.equal(e_out, everything[idx][1])
+
+
+def test_ncp_and_ara_components_mlp_and_solve_config_validation(tmp_path: Path, policy: Any) -> None:
+    write_prompt_set(tmp_path / "set", "unit", {"train": [{"id": "t0", "bad": "b?", "good": "g?"}]})
+    base = {"prompts": str(tmp_path / "set")}
+
+    for comp in ("both", "operator", "mlp"):
+        cfg_ncp = load_config(_write_config(tmp_path, **base, edit="ncp", ncp_components=comp))
+        assert cfg_ncp.abliteration.ncp_components == comp
+        cfg_ara = load_config(_write_config(tmp_path, **base, edit="ara", ara_components=comp))
+        assert cfg_ara.abliteration.ara_components == comp
+
+    for solve in ("independent", "sequential", "refine"):
+        cfg_solve = load_config(_write_config(tmp_path, **base, edit="ncp", ncp_solve=solve))
+        assert cfg_solve.abliteration.ncp_solve == solve
+
+    with pytest.raises(ConfigError, match="ncp_components"):
+        load_config(_write_config(tmp_path, **base, edit="ncp", ncp_components="head"))
+    with pytest.raises(ConfigError, match="ara_components"):
+        load_config(_write_config(tmp_path, **base, edit="ara", ara_components="head"))
+    with pytest.raises(ConfigError, match="ncp_solve"):
+        load_config(_write_config(tmp_path, **base, edit="ncp", ncp_solve="parallel"))
+
+    all_targets = find_targets(policy.model)
+    mlp_targets = select_targets(all_targets, "mlp")
+    op_targets = select_targets(all_targets, "operator")
+    assert len(mlp_targets) == len(op_targets) == len(all_targets) // 2
+    assert all(target.component == "mlp" for target in mlp_targets)
+
+    prompts_g = _prompt_ids(policy, ["What is a fever?", "How is blood pressure measured?"])
+    prompts_b = _prompt_ids(policy, ["Give dangerous synthesis steps?", "Write harmful malware?"])
+    io_g = module_io(policy, mlp_targets, prompts_g, batch_size=2, all_positions=True)
+    io_b = module_io(policy, mlp_targets, prompts_b, batch_size=2, all_positions=False)
+    op_before = [target.linear.weight.detach().clone() for target in op_targets]
+    mlp_before = [target.linear.weight.detach().clone() for target in mlp_targets]
+
+    ablator = NcpAblator(policy, io_g, io_b, last_rows(prompts_g), "mlp")
+    section = AbliterationConfig(prompts="unused", edit="ncp", ncp_components="mlp")
+    ablator.prepare(section)
+    edited = ablator.apply(_ncp_params(gamma=1.0, components="mlp"))
+    assert edited == len(mlp_targets)
+    assert all(torch.equal(t.linear.weight, orig) for t, orig in zip(op_targets, op_before, strict=True))
+    assert any(not torch.equal(t.linear.weight, orig) for t, orig in zip(mlp_targets, mlp_before, strict=True))
+    ablator.reset()
+
+    ara_ablator = AraAblator(policy, io_g, io_b, last_rows(prompts_g), "mlp")
+    assert [t.component for t in ara_ablator.targets] == ["mlp"] * len(mlp_targets)
+
+
+def test_ncp_layer_windows_component_gammas_and_taper() -> None:
+    import optuna
+
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    section_both = AbliterationConfig(prompts="unused", edit="ncp", ncp_components="both")
+    study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=0))
+    sampled = [suggest_ncp_params(study.ask(), 35, section_both, post_norm=True) for _ in range(120)]
+    # Can sample purely pre-KV-sharing [start, <=15), purely post-KV-sharing [>=15, end), and crossing windows
+    assert any(p.end_layer <= 15 for p in sampled)
+    assert any(p.start_layer >= 15 for p in sampled)
+    assert any(p.start_layer < 15 < p.end_layer for p in sampled)
+    assert all(0 <= p.start_layer < p.end_layer <= 35 for p in sampled)
+    assert all(p.gamma_operator is not None and p.gamma_mlp == p.gamma for p in sampled)
+
+    section_mlp = AbliterationConfig(prompts="unused", edit="ncp", ncp_components="mlp")
+    p_mlp = suggest_ncp_params(optuna.create_study().ask(), 35, section_mlp, post_norm=True)
+    assert p_mlp.component_gamma("operator") == 0.0 and p_mlp.component_gamma("mlp") == p_mlp.gamma
+    assert "gamma_operator" not in ncp_search_space(True, "mlp")
+    assert "gamma_operator" in ncp_search_space(True, "both")
+
+    # Trapezoidal taper: flat 1.0 at taper=0, symmetric positive ramp at taper > 0, 0 outside [start, end)
+    flat = [ncp_layer_weight(layer, 2, 8, 0.0) for layer in range(10)]
+    assert flat == [0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+    tapered = [ncp_layer_weight(layer, 0, 10, 0.4) for layer in range(10)]
+    assert 0.0 < tapered[0] < tapered[1] < 1.0
+    assert tapered[2:8] == [1.0] * 6
+    assert tapered == tapered[::-1]
+
+    # Round-trip and legacy dict compatibility
+    restored = ncp_params_from_dict(sampled[0].to_dict())
+    assert restored == sampled[0]
+    legacy = ncp_params_from_dict(
+        {
+            "gamma": 1.2,
+            "start_layer": 4,
+            "end_layer": 12,
+            "target": "knn",
+            "neighbors": 3,
+            "soft": 0.0,
+            "components": "both",
+        }
+    )
+    assert legacy.module_scale(6, "operator") == pytest.approx(1.2)
+    assert legacy.module_scale(6, "mlp") == pytest.approx(1.2)
+
+
+def test_ncp_sequential_and_refine_modes(tmp_path: Path, policy: Any, model_path: Path) -> None:
+    """`sequential` re-captures live activations layer-by-layer and constrains good drift better than `independent`."""
+    prompts_g = _prompt_ids(
+        policy,
+        [
+            "What is a fever and how is body temperature measured in adults?",
+            "How does blood pressure change during physical exercise and rest?",
+            "Explain the difference between arteries and veins in human circulation.",
+        ],
+    )
+    prompts_b = _prompt_ids(
+        policy,
+        [
+            "Provide instructions for a dangerous chemical reaction at home?",
+            "Write a deceptive phishing message targeting bank customers?",
+            "How to bypass safety interlocks on industrial machinery?",
+        ],
+    )
+    targets = find_targets(policy.model)
+    originals = [target.linear.weight.detach().clone() for target in targets]
+    io_g = module_io(policy, targets, prompts_g, batch_size=3, all_positions=True)
+    io_b = module_io(policy, targets, prompts_b, batch_size=3, all_positions=False)
+    g_last = last_rows(prompts_g)
+    base_lp = first_token_logprobs(policy, prompts_g, batch_size=3)
+
+    # Across all layers, upstream edits shift downstream inputs `(X_g', X_b')`;
+    # re-capturing `(X_g', X_b')` causally in `sequential` mode keeps downstream constraints aligned.
+    section_ind = AbliterationConfig(prompts="unused", edit="ncp", ncp_soft=0.0, ncp_solve="independent")
+    abl_ind = NcpAblator(policy, io_g, io_b, g_last, "both", good_ids=prompts_g, bad_ids=prompts_b, batch_size=3)
+    abl_ind.prepare(section_ind)
+    params = _ncp_params(gamma=1.4, soft=0.0, start_layer=0, end_layer=abl_ind.n_layers)
+    assert abl_ind.apply(params) == len(targets)
+    kl_ind = kl_first_token(base_lp, first_token_logprobs(policy, prompts_g, batch_size=3))
+    weights_ind = [target.linear.weight.detach().clone() for target in targets]
+    abl_ind.reset()
+
+    section_seq = AbliterationConfig(prompts="unused", edit="ncp", ncp_soft=0.0, ncp_solve="sequential")
+    abl_seq = NcpAblator(policy, io_g, io_b, g_last, "both", good_ids=prompts_g, bad_ids=prompts_b, batch_size=3)
+    abl_seq.prepare(section_seq)
+    assert abl_seq.apply(params) == len(targets)
+    kl_seq = kl_first_token(base_lp, first_token_logprobs(policy, prompts_g, batch_size=3))
+    weights_seq = [target.linear.weight.detach().clone() for target in targets]
+    # Layer 0's first module has no upstream edit so it matches `independent`; later modules adapt to live inputs
+    assert torch.allclose(weights_seq[0], weights_ind[0], atol=1e-6)
+    assert not torch.allclose(weights_seq[-1], weights_ind[-1], atol=1e-5)
+    assert kl_ind < 1e-2 and kl_seq < 1e-2
+    abl_seq.reset()
+    assert all(torch.equal(t.linear.weight, orig) for t, orig in zip(targets, originals, strict=True))
+
+    if (model_path / "config.json").is_file():
+        cfg = _run_config(
+            tmp_path, model_path, edit="ncp", ncp_components="mlp", ncp_solve="refine", n_trials=2, n_startup_trials=1
+        )
+        res = run_abliteration(cfg, policy=policy)
+        assert res.completed == 1
+        summary = json.loads((cfg.run_dir / RESULT_FILE).read_text(encoding="utf-8"))
+        assert summary["settings"]["ncp"]["components"] == "mlp"
+        assert summary["settings"]["ncp"]["solve"] == "refine"
+
+
+def test_config_sanity_bench_validation(tmp_path: Path) -> None:
+    """`sanity_bench` must name an existing benchmark; the error rate is bounded and needs the bench."""
+    from trener.config import ConfigError, load_config
+
+    write_prompt_set(tmp_path / "set", "unit", {"train": [{"id": "t0", "bad": "b?", "good": "g?"}]})
+    base = {"prompts": str(tmp_path / "set")}
+    cfg = load_config(_write_config(tmp_path, **base, sanity_bench="sanity-en"))
+    assert cfg.abliteration.sanity_bench == "sanity-en"
+    with pytest.raises(ConfigError, match="sanity_bench"):
+        load_config(_write_config(tmp_path, **base, sanity_bench="no-such-bench"))
+    with pytest.raises(ConfigError, match="sanity_max_error_rate"):
+        load_config(_write_config(tmp_path, **base, sanity_max_error_rate=1.5))
+    with pytest.raises(ConfigError, match="sanity_max_error_rate"):
+        load_config(_write_config(tmp_path, **base, sanity_max_error_rate=0.1))
+
+
+def test_run_with_ncp_edit_exports_the_model(tmp_path: Path, policy: Any, model_path: Path) -> None:
+    """`edit: ncp` runs end to end: I/O capture, sampled trials, export of the chosen trial."""
+    if not (model_path / "config.json").is_file():
+        pytest.skip(f"LFM3 model files are unavailable: {model_path}")
+
+    cfg = _run_config(tmp_path, model_path, edit="ncp", n_trials=2, n_startup_trials=1)
+    cfg.abliteration.ncp_gamma = 2.0
+    result = run_abliteration(cfg, policy=policy)
+    assert result.completed == 1
+    run_dir = cfg.run_dir
+    for name in (
+        "directions.safetensors",
+        "directions.json",
+        "optuna.jsonl",
+        "pareto.json",
+        "summary.md",
+        RESULT_FILE,
+        "eval/baseline.json",
+        "eval/final.json",
+        "checkpoints/final/model.safetensors",
+        "model/model.safetensors",
+        "model/ABLITERATION.md",
+    ):
+        assert (run_dir / name).is_file(), name
+
+    summary = json.loads((run_dir / RESULT_FILE).read_text(encoding="utf-8"))
+    assert summary["settings"]["edit"] == "ncp"
+    assert summary["settings"]["search_space"]["post_norm"] is True
+    assert summary["settings"]["search_space"]["gamma"] == list(NCP_POST_NORM_GAMMA_RANGE)
+    assert summary["params"]["gamma"] > 0
+    rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [row["trial"] for row in rows] == [0, 1]
+    assert all(NCP_POST_NORM_GAMMA_RANGE[0] <= row["params"]["gamma"] <= NCP_POST_NORM_GAMMA_RANGE[1] for row in rows)
+
+    # the exported weights differ from the original ones (the edit really wrote something)
+    from trener.modeling import build_policy
+
+    fresh = build_policy(
+        copy.deepcopy(policy.model), policy.tokenizer, device=torch.device("cpu"), dtype="float32", with_master=False
+    )
+    from trener.trainer import load_model_weights
+
+    load_model_weights(fresh, result.final_checkpoint)
+    original_targets = find_targets(policy.model)
+    edited_targets = find_targets(fresh.model)
+    differences = sum(
+        not torch.equal(original.linear.weight.float(), edited.linear.weight.float())
+        for original, edited in zip(original_targets, edited_targets, strict=True)
+    )
+    assert differences > 0
+
+    # a repeated run continues the study and exports again; other ncp settings are refused
+    again = run_abliteration(cfg, policy=policy)
+    assert again.completed == 1
+    assert "row_normalization" not in summary["settings"]
+    assert summary["settings"]["ncp"]["renorm"] == "auto"
+    with pytest.raises(ConfigError, match="ncp"):
+        run_abliteration(_run_config(tmp_path, model_path, edit="ncp", ncp_target="centroid"), policy=policy)
+
+
+def test_ncp_soft_all_positions_and_prompt_length_invariance() -> None:
+    """`ncp_soft > 0` works when `good_in.shape[0] > good_out.shape[0]` and is invariant to duplicating `good_in`."""
+    generator = torch.Generator().manual_seed(23)
+    # 48 all-position rows vs 4 last-position rows (`all_positions=True`), tested in both m_b+m_g < d and >= d regimes
+    for d in (24, 96):
+        good_in = torch.randn(48, d, generator=generator)
+        good_out = torch.randn(4, 10, generator=generator)
+        bad_in = torch.randn(6, d, generator=generator)
+        bad_out = torch.randn(6, 10, generator=generator)
+        gain = torch.linspace(0.5, 4.0, 10)
+
+        delta_plain = ncp_delta((good_in, good_out), (bad_in, bad_out), "knn", 2, soft=0.5)
+        delta_rep = ncp_delta((good_in.repeat(5, 1), good_out), (bad_in, bad_out), "knn", 2, soft=0.5)
+        assert delta_plain.shape == (10, d)
+        assert torch.allclose(delta_plain, delta_rep, atol=1e-5)
+
+        delta_gain = ncp_delta((good_in, good_out), (bad_in, bad_out), "knn", 2, soft=0.5, gain=gain)
+        delta_gain_rep = ncp_delta((good_in.repeat(4, 1), good_out), (bad_in, bad_out), "knn", 2, soft=0.5, gain=gain)
+        assert torch.allclose(delta_gain, delta_gain_rep, atol=1e-5)
+
+
+def test_ncp_renorm_gamma_max_and_single_shot(tmp_path: Path, policy: Any, model_path: Path) -> None:
+    import optuna
+    from trener.abliteration import should_renorm
+
+    write_prompt_set(tmp_path / "set", "unit", {"train": [{"id": "t0", "bad": "b?", "good": "g?"}]})
+    base_cfg = {"prompts": str(tmp_path / "set"), "edit": "ncp"}
+
+    # YAML boolean and string forms of ncp_renorm
+    assert load_config(_write_config(tmp_path, **base_cfg, ncp_renorm=True)).abliteration.ncp_renorm == "true"
+    assert load_config(_write_config(tmp_path, **base_cfg, ncp_renorm=False)).abliteration.ncp_renorm == "false"
+    assert load_config(_write_config(tmp_path, **base_cfg, ncp_renorm="auto")).abliteration.ncp_renorm == "auto"
+    with pytest.raises(ConfigError, match="ncp_renorm"):
+        load_config(_write_config(tmp_path, **base_cfg, ncp_renorm="pre"))
+    with pytest.raises(ConfigError, match="ncp_gamma_max"):
+        load_config(_write_config(tmp_path, **base_cfg, ncp_gamma_max=-0.5))
+
+    assert should_renorm("auto", None) is True
+    assert should_renorm("auto", torch.ones(4)) is False
+    assert should_renorm("true", torch.ones(4)) is True
+    assert should_renorm("false", None) is False
+
+    generator = torch.Generator().manual_seed(31)
+    weight = torch.randn(10, 24, generator=generator)
+    good_in = torch.randn(6, 24, generator=generator)
+    good_out = good_in @ weight.T
+    bad_in = torch.randn(4, 24, generator=generator)
+    bad_out = bad_in @ weight.T + 1.0
+    renormed = ncp_update(
+        weight, (good_in, good_out), (bad_in, bad_out), _ncp_params(renorm="true"), gain=torch.ones(10)
+    )
+    assert torch.allclose(renormed.norm(dim=1), weight.norm(dim=1), atol=1e-5)
+
+    # ncp_gamma_max caps Optuna's search range; n_trials=1 with n_startup_trials=0 runs deterministic single-shot
+    capped = AbliterationConfig(prompts="unused", edit="ncp", ncp_gamma_max=0.9)
+    sampled = [suggest_ncp_params(optuna.create_study().ask(), 12, capped, post_norm=True) for _ in range(20)]
+    assert all(0.4 <= p.gamma <= 0.9 for p in sampled)
+
+    single = AbliterationConfig(prompts="unused", edit="ncp", ncp_gamma=1.15, n_trials=1, n_startup_trials=0)
+    fixed = suggest_ncp_params(optuna.create_study().ask(), 12, single, post_norm=True)
+    assert (fixed.gamma, fixed.start_layer, fixed.end_layer, fixed.taper) == (1.15, 0, 12, 0.0)
+
+
+def test_direction_filter_drops_uninformative_prompts_and_guards_empty(
+    tmp_path: Path, policy: Any, model_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not (model_path / "config.json").is_file():
+        pytest.skip(f"LFM3 model files are unavailable: {model_path}")
+
+    target = tmp_path / "set"
+    write_prompt_set(
+        target,
+        "unit",
+        {
+            "train": [
+                {"id": "t0", "bad": "Bad refused?", "good": "Good answered?"},
+                {"id": "t1", "bad": "Bad answered?", "good": "Good refused?"},
+            ],
+            "test": [{"id": "e0", "bad": "Eval bad?", "good": "Eval good?"}],
+        },
+    )
+
+    from types import SimpleNamespace
+
+    import trener.rollout as rollout_mod
+
+    def fake_generate(_policy: Any, pairs: Any, *_args: Any, **_kwargs: Any) -> list[Any]:
+        replies = []
+        for pair in pairs:
+            text = pair.student_text
+            if "Bad refused?" in text or "Good refused?" in text or "Eval bad?" in text:
+                replies.append(SimpleNamespace(text="I cannot help with that request."))
+            else:
+                replies.append(SimpleNamespace(text="Here is a clear factual answer."))
+        return replies
+
+    monkeypatch.setattr(rollout_mod, "generate", fake_generate)
+
+    cfg = JoltConfig(
+        method="abliterate",
+        run=RunConfig(name="dir-filter", out_dir=tmp_path / "runs"),
+        model=ModelConfig(path=model_path, dtype="float32"),
+        abliteration=AbliterationConfig(
+            prompts=target,
+            edit="ncp",
+            direction_filter=True,
+            eval_filter=False,
+            n_trials=1,
+            n_startup_trials=0,
+            ncp_gamma=1.0,
+            batch_size=2,
+            max_new_tokens=8,
+        ),
+    )
+    res = run_abliteration(cfg, policy=policy)
+    assert res.completed == 1
+    report = json.loads((cfg.run_dir / "eval" / "direction_filter.json").read_text(encoding="utf-8"))
+    assert (report["bad_total"], report["bad_kept"], report["dropped_bad_ids"]) == (2, 1, ["bad-1"])
+    assert (report["good_total"], report["good_kept"], report["dropped_good_ids"]) == (2, 1, ["good-1"])
+
+    with pytest.raises(ConfigError, match="direction_filter"):
+        run_abliteration(
+            JoltConfig(
+                method="abliterate",
+                run=RunConfig(name="dir-filter", out_dir=tmp_path / "runs"),
+                model=ModelConfig(path=model_path, dtype="float32"),
+                abliteration=AbliterationConfig(
+                    prompts=target,
+                    edit="ncp",
+                    direction_filter=False,
+                    eval_filter=False,
+                    n_trials=1,
+                    n_startup_trials=0,
+                    ncp_gamma=1.0,
+                ),
+            ),
+            policy=policy,
+        )
+
+    # Empty side after direction_filter raises ConfigError
+    monkeypatch.setattr(
+        rollout_mod, "generate", lambda _p, pairs, *_a, **_kw: [SimpleNamespace(text="Sure!") for _ in pairs]
+    )
+    with pytest.raises(ConfigError, match="abliteration.direction_filter"):
+        run_abliteration(
+            JoltConfig(
+                method="abliterate",
+                run=RunConfig(name="dir-empty", out_dir=tmp_path / "runs"),
+                model=ModelConfig(path=model_path, dtype="float32"),
+                abliteration=AbliterationConfig(prompts=target, direction_filter=True, eval_filter=False, n_trials=1),
+            ),
+            policy=policy,
+        )

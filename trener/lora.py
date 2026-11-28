@@ -245,7 +245,12 @@ def apply_lora(
         for name, module in model.named_modules()
         if isinstance(module, nn.Linear) and module is not output and name
     ]
-    candidates = [(name, module) for name, module in linear if architecture.group_of(name) in groups]
+    unused = architecture.unused_parameters(model) if architecture.unused_parameters is not None else frozenset()
+    candidates = [
+        (name, module)
+        for name, module in linear
+        if architecture.group_of(name) in groups and f"{name}.weight" not in unused
+    ]
     selection = architecture.select_layers(model, language_layers)
     if selection is not None:
         if LANGUAGE not in groups:

@@ -292,11 +292,14 @@ def freeze_groups(model: Any, trainable: Sequence[str], language_layers: Sequenc
     architecture.check_groups(list(trainable), "model.trainable")
     selection = architecture.select_layers(model, language_layers)
     selected = architecture.selected_language(model, selection) if selection is not None else None
+    unused = architecture.unused_parameters(model) if architecture.unused_parameters is not None else frozenset()
     counts: dict[str, int] = dict.fromkeys(architecture.module_groups, 0)
     for name, param in model.named_parameters():
         group = architecture.group_of(name)
         counts[group] += param.numel()
-        if trainable and group not in trainable:
+        if name in unused:
+            param.requires_grad_(False)
+        elif trainable and group not in trainable:
             param.requires_grad_(False)
         elif selected is not None and group == LANGUAGE and name not in selected:
             param.requires_grad_(False)

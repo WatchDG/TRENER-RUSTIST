@@ -1,0 +1,46 @@
+# NCP abliteration (edit: ncp) of LFM3-1.7B on the English refusal set abliteration-en-0001.
+# The twin of configs/abliterate/abliterate_lfm3_en0001.yaml (edit: direction): same prompts, generation and splits.
+# Runs with the hardened solve: fp64 spectral projector, adaptive basis widening, truncated bad solve
+# (ncp_cutoff) — the first version inverted capture noise and wrecked the model (sanity 0/19).
+run:
+  name: abliterate_lfm3_en0001_ncp_v2
+  seed: 0
+  out_dir: runs
+method: abliterate
+model:
+  path: models/LFM3-1.7B
+  dtype: bfloat16
+  trust_remote_code: true
+  attn_implementation: sdpa
+  compile_kernels: true
+rollout:
+  engine: static
+  cuda_graphs: false
+bench:
+  names: [sanity-en]
+  at_start: true
+abliteration:
+  prompts: datasets/abliteration/abliteration-en-0001
+  direction_split: train
+  eval_split: test
+  eval_limit: 100
+  system_prompt: ""
+  enable_thinking: false
+  max_new_tokens: 200
+  batch_size: 8
+  edit: ncp
+  ncp_gamma: 2.0
+  ncp_target: knn
+  ncp_neighbors: 3
+  ncp_soft: 0.0
+  ncp_cutoff: 0.2
+  ncp_components: both
+  orthogonalize_direction: true
+  row_normalization: full
+  n_trials: 30
+  n_startup_trials: 10
+  trial: -1
+  max_kl: 0.2
+  refusal_markers: []
+  sanity_bench: sanity-en
+  sanity_max_error_rate: 0.15

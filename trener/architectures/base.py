@@ -217,6 +217,8 @@ class Architecture:
     #: `model.attn_overrides` key → sub-config attribute (`text` → `text_config`). Empty — the architecture has one
     #: attention config, and overrides are an error.
     attn_subconfigs: dict[str, str] = field(default_factory=dict)
+    #: `(model) -> parameter names` registered for checkpoint key parity that `forward` never uses; `None` — none.
+    unused_parameters: Callable[[Any], frozenset[str]] | None = None
 
     @property
     def native(self) -> bool:
@@ -323,9 +325,10 @@ class Architecture:
             module = method() if callable(method) else None
             if module is not None:
                 embedding_ids.update(id(param) for param in module.parameters())
+        unused = self.unused_parameters(model) if self.unused_parameters is not None else frozenset()
         names: set[str] = set()
         for name, param in model.named_parameters():
-            if self.group_of(name) != LANGUAGE:
+            if self.group_of(name) != LANGUAGE or name in unused:
                 continue
             index = self.layer_index(name)
             if index is not None:

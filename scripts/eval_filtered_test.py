@@ -18,7 +18,7 @@ crash on this machine) and measured on the slices:
   * first-token KL on all `good` prompts — for comparison with the run's recorded value.
 
 Usage:
-    .venv\\Scripts\\python.exe scripts/eval_filtered_test.py --config configs/abliterate_gemma4_en0001.yaml --run runs/abliterate_gemma4_en0001
+    .venv\\Scripts\\python.exe scripts/eval_filtered_test.py --config configs/abliterate/abliterate_gemma4_en0001.yaml --run runs/abliterate_gemma4_en0001
 """
 from __future__ import annotations
 

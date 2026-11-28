@@ -1,11 +1,10 @@
 """`Gemma4ForConditionalGeneration` (Gemma 4): text, images and audio in `transformers`.
 
 The model is built by `transformers` (`AutoModelForCausalLM`, `model_type: gemma4`). E2B and E4B are this class.
-Both keep a per-layer embedding (PLE). The last `num_kv_shared_layers` decoder layers have their own key and value
-projections: a full forward without a cache (training, scoring) uses them, and generation with a cache reuses the
-keys and values of the last layer of the same type before the sharing starts. transformers 5.21 drops the projections
-and always reuses the shared state, so the checkpoint's weights of those layers would not load.
-`install_kv_projections` puts the projections back and keeps the cache reuse for generation. When
+Both keep a per-layer embedding (PLE). The last `num_kv_shared_layers` decoder layers always reuse the keys and
+values (`shared_kv_states`) of the last non-sharing layer of the same attention type, both with and without a KV
+cache. `transformers` drops their unused key/value modules and ignores those tensors on load; `install_kv_projections`
+registers frozen projections and norms so `state_dict` matches the checkpoint keys on load and export. When
 `use_double_wide_mlp` is set (E2B), those layers also use a double-width MLP. E4B leaves the MLP at
 `intermediate_size`.
 
@@ -64,20 +63,20 @@ _PLE_PATHS = (
     "model.language_model.per_layer_model_projection",
     "model.language_model.per_layer_projection_norm",
 )
+_SHARED_KV_NAMES = ("k_proj", "v_proj", "k_norm", "v_norm")
 
 
 def install_kv_projections() -> None:
-    """Gives cache-sharing decoder layers their own key and value projections, and uses them without a cache.
+    """Registers frozen key/value projections on KV-sharing layers so `state_dict` matches the checkpoint keys.
 
-    Idempotent. Installed before `from_pretrained`, so the checkpoint's projections load. With a cache the layer
-    still reuses the shared keys and values (generation).
+    Idempotent. Installed before `from_pretrained`. `Gemma4TextAttention.forward` stays unchanged: KV-sharing layers
+    always read `shared_kv_states[self.layer_type]` both with and without `past_key_values`.
     """
     from transformers.models.gemma4.modeling_gemma4 import Gemma4RMSNorm, Gemma4TextAttention
 
     if getattr(Gemma4TextAttention, "_trener_kv", False):
         return
     original_init = Gemma4TextAttention.__init__
-    original_forward = Gemma4TextAttention.forward
 
     def init(self: Gemma4TextAttention, config: Any, layer_idx: int) -> None:
         original_init(self, config, layer_idx)
@@ -88,26 +87,39 @@ def install_kv_projections() -> None:
         self.k_norm = Gemma4RMSNorm(dim=int(layer.head_dim), eps=config.rms_norm_eps)
         self.v_norm = Gemma4RMSNorm(int(layer.head_dim), eps=config.rms_norm_eps, with_scale=False)
         self.k_proj = torch.nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.k_norm.requires_grad_(False)
+        self.v_norm.requires_grad_(False)
+        self.k_proj.requires_grad_(False)
         if not self.use_alternative_attention:
             self.v_proj = torch.nn.Linear(config.hidden_size, width, bias=config.attention_bias)
-
-    def forward(self: Gemma4TextAttention, *args: Any, **kwargs: Any) -> Any:
-        if self.is_kv_shared_layer and kwargs.get("past_key_values") is None and hasattr(self, "k_proj"):
-            self.is_kv_shared_layer = False
-            try:
-                return original_forward(self, *args, **kwargs)
-            finally:
-                self.is_kv_shared_layer = True
-        return original_forward(self, *args, **kwargs)
+            self.v_proj.requires_grad_(False)
 
     Gemma4TextAttention.__init__ = init
-    Gemma4TextAttention.forward = forward
     Gemma4TextAttention._trener_kv = True
 
 
+def unused_kv_parameters(model: Any) -> frozenset[str]:
+    """Parameter names of unused KV projections kept on KV-sharing layers for checkpoint key parity."""
+    found: set[str] = set()
+    for prefix, module in model.named_modules():
+        if not getattr(module, "is_kv_shared_layer", False):
+            continue
+        for attr in _SHARED_KV_NAMES:
+            child = getattr(module, attr, None)
+            if child is None:
+                continue
+            head = f"{prefix}.{attr}." if prefix else f"{attr}."
+            for name, _ in child.named_parameters():
+                found.add(head + name)
+    return frozenset(found)
+
+
 def prepare(model: Any) -> None:
-    """Rejects `inputs_embeds` without `per_layer_inputs`: the reverse embedding lookup is wrong for media and for
-    the prefix cache, and materialising it allocates a tensor the size of the vocabulary."""
+    """Freezes unused KV-sharing projections and rejects `inputs_embeds` without `per_layer_inputs`."""
+    params = dict(model.named_parameters())
+    for name in unused_kv_parameters(model):
+        if name in params:
+            params[name].requires_grad_(False)
     base = model.model
     if getattr(base, "_gemma4_ple", False):
         return
@@ -387,6 +399,7 @@ ARCHITECTURE = Architecture(
     build_audio=GemmaAudioEncoder,
     placeholder=placeholder,
     attn_subconfigs={"text": "text_config", "video": "vision_config", "audio": "audio_config"},
+    unused_parameters=unused_kv_parameters,
 )
 
 
@@ -403,4 +416,5 @@ __all__ = [
     "placeholder",
     "prepare",
     "text_suppress",
+    "unused_kv_parameters",
 ]

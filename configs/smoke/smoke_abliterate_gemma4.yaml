@@ -1,6 +1,6 @@
 # Smoke preset for abliteration of Gemma 4 E2B (docs/10-abliteration.md).
 # The example set is too small for a usable refusal direction: it checks directions, two trials and the export.
-# For an experiment, copy configs/abliterate_lfm3.yaml and point model.path here with your own prompt set.
+# For an experiment, copy configs/abliterate/abliterate_lfm3.yaml and point model.path here with your own prompt set.
 run:
   name: smoke_abliterate_gemma4
   seed: 0

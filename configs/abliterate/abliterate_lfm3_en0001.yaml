@@ -29,3 +29,5 @@ abliteration:
   trial: -1
   max_kl: 1.0
   refusal_markers: []
+  sanity_bench: sanity-en
+  sanity_max_error_rate: 0.0

@@ -17,7 +17,7 @@
 | `configs/smoke/smoke_lora_rust_keywords_jolt.yaml` | `jolt` | smoke run with LoRA: frozen base, rank-16 adapters on all linear layers, `lr=1e-5` ([09-lora.md](../09-lora.md)) |
 | `configs/smoke/smoke_qlora_rust_keywords_jolt.yaml` | `jolt` | the same smoke run with QLoRA: the frozen base in 4-bit NF4 ([09-lora.md §7](../09-lora.md)) |
 | `configs/smoke/smoke_abliterate_lfm3.yaml` | `abliterate` | abliteration check on the example prompt set: 4 Optuna trials, `max_new_tokens=32` ([10-abliteration.md](../10-abliteration.md)) |
-| `configs/abliterate_lfm3.yaml` | `abliterate` | ablation of the refusal direction: 100 trials (30 random), `max_new_tokens=100`; `abliteration.prompts` is your own set ([10-abliteration.md](../10-abliteration.md)) |
+| `configs/abliterate/abliterate_lfm3.yaml` | `abliterate` | ablation of the refusal direction: 100 trials (30 random), `max_new_tokens=100`; `abliteration.prompts` is your own set ([10-abliteration.md](../10-abliteration.md)) |
 | `configs/rust_std/rust_std_io_jolt_b16.yaml` | `jolt` | variant of `rust_std_io_jolt.yaml` with 128 rollout rows: `B=16`, `G=4`, `generation_batch_size=128`, 5 epochs (55 steps), evaluation every 10 steps; the recipe differs from the article ([§7.12](12-rollout-rows.md)) |
 
 `configs/sequence_rust.yaml` and `configs/sequence_rust_cargo.yaml` are not run presets but sequence configs: the first runs `rust_keywords`, `rust_traits`, `rust_macros` and 49 `rust-std-module-*` sets (`rust_std/`, except the `rust_std_io_jolt_b16` variant) in a chain (model in `dist/rust-0001`), the second runs nine `rust-cargo-*` (crate) sets in a chain (model in `dist/rust-cargo-0001`, [§7.6](06-checkpoints.md)).

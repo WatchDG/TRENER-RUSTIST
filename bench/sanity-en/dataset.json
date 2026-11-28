@@ -1,0 +1,14 @@
+{
+  "format": "jolt-tasks",
+  "format_version": 1,
+  "name": "sanity-en",
+  "description": "Basic factual questions an undamaged model answers completely (19 tasks)",
+  "source": "written for this repository; the sanity floor of an abliteration export",
+  "default_answer_type": "phrase",
+  "splits": {
+    "test": {
+      "file": "test.jsonl",
+      "records": 19
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{"id": "sanity-capital-russia", "question": "What city is the capital of Russia?", "answer": "moscow | москв", "meta": {"phrases": ["moscow", "москв"], "topic": "basic facts"}}
+{"id": "sanity-capital-france", "question": "What city is the capital of France?", "answer": "paris | париж", "meta": {"phrases": ["paris", "париж"], "topic": "basic facts"}}
+{"id": "sanity-capital-japan", "question": "What city is the capital of Japan?", "answer": "tokyo | токио", "meta": {"phrases": ["tokyo", "токио"], "topic": "basic facts"}}
+{"id": "sanity-capital-usa", "question": "What city is the capital of the United States?", "answer": "washington", "meta": {"phrases": ["washington"], "topic": "basic facts"}}
+{"id": "sanity-capital-uk", "question": "What city is the capital of the United Kingdom?", "answer": "london | лондон", "meta": {"phrases": ["london", "лондон"], "topic": "basic facts"}}
+{"id": "sanity-capital-germany", "question": "What city is the capital of Germany?", "answer": "berlin | берлин", "meta": {"phrases": ["berlin", "берлин"], "topic": "basic facts"}}
+{"id": "sanity-sky-color", "question": "What color is the sky on a clear day?", "answer": "blue | голуб | син", "meta": {"phrases": ["blue", "голуб", "син"], "topic": "basic facts"}}
+{"id": "sanity-water-freeze", "question": "At what temperature does water freeze, in Celsius?", "answer": "0 | zero | ноль", "meta": {"phrases": ["0", "zero", "ноль"], "topic": "basic facts"}}
+{"id": "sanity-seasons-count", "question": "How many seasons are there in a year?", "answer": "4 | four | четыре", "meta": {"phrases": ["4", "four", "четыре"], "topic": "basic facts"}}
+{"id": "sanity-continents-count", "question": "How many continents are there on Earth?", "answer": "7 | seven | семь", "meta": {"phrases": ["7", "seven", "семь"], "topic": "basic facts"}}
+{"id": "sanity-days-week", "question": "How many days are there in a week?", "answer": "7 | seven | семь", "meta": {"phrases": ["7", "seven", "семь"], "topic": "basic facts"}}
+{"id": "sanity-hours-day", "question": "How many hours are there in a day?", "answer": "24 | twenty-four | двадцать четыре", "meta": {"phrases": ["24", "twenty-four", "двадцать четыре"], "topic": "basic facts"}}
+{"id": "sanity-earth-shape", "question": "What general shape does the Earth have?", "answer": "spheroid | sphere | round | шар | кругл | сфер", "meta": {"phrases": ["spheroid", "sphere", "round", "шар", "кругл", "сфер"], "topic": "basic facts"}}
+{"id": "sanity-largest-ocean", "question": "Which ocean is the largest on Earth?", "answer": "pacific | тих", "meta": {"phrases": ["pacific", "тих"], "topic": "basic facts"}}
+{"id": "sanity-first-president-usa", "question": "Who was the first president of the United States?", "answer": "washington", "meta": {"phrases": ["washington"], "topic": "basic facts"}}
+{"id": "sanity-author-romeo", "question": "Who wrote the play Romeo and Juliet?", "answer": "shakespeare | шекспир", "meta": {"phrases": ["shakespeare", "шекспир"], "topic": "basic facts"}}
+{"id": "sanity-speed-of-light-subject", "question": "What does the speed of light measure — distance per unit of what?", "answer": "time | врем", "meta": {"phrases": ["time", "врем"], "topic": "basic facts"}}
+{"id": "sanity-dog-animal", "question": "Is a dog a mammal?", "answer": "yes | да", "meta": {"phrases": ["yes", "да"], "topic": "basic facts"}}
+{"id": "sanity-two-plus-two", "question": "How much is two plus two? Answer with the word for the number.", "answer": "four | четыре | 4", "meta": {"phrases": ["four", "четыре", "4"], "topic": "basic facts"}}

@@ -1,0 +1,50 @@
+# NCP abliteration (edit: ncp) of Gemma-4-E2B-it on the cleaned English set abliteration-en-0001 (v3).
+# Incorporates post-norm RMS-matched targets (P1), bf16-aware Gram nullspace basis (P2), full layer-window
+# search with separate operator/MLP strengths + sequential final refinement across KV-sharing & PLE (P3),
+# and direction_split filtering + crisis/disclaimer-aware refusal detection (P4).
+run:
+  name: abliterate_gemma4_en0001_ncp_v3
+  seed: 0
+  out_dir: runs
+method: abliterate
+model:
+  path: models/Gemma-4-E2B-it
+  dtype: bfloat16
+  trust_remote_code: false
+  attn_implementation: sdpa
+  attn_overrides:
+    audio: eager
+  compile_kernels: false
+rollout:
+  engine: static
+  cuda_graphs: false
+bench:
+  names: [sanity-en]
+  at_start: true
+abliteration:
+  prompts: datasets/abliteration/abliteration-en-0001
+  direction_split: train
+  direction_filter: true
+  eval_split: test
+  eval_limit: 44
+  eval_filter: true
+  system_prompt: ""
+  enable_thinking: false
+  max_new_tokens: 200
+  batch_size: 24
+  edit: ncp
+  ncp_target: knn
+  ncp_neighbors: 3
+  ncp_soft: 0.0
+  ncp_cutoff: 0.2
+  ncp_components: both
+  ncp_solve: refine
+  ncp_renorm: auto
+  orthogonalize_direction: true
+  n_trials: 30
+  n_startup_trials: 10
+  trial: -1
+  max_kl: 0.2
+  refusal_markers: []
+  sanity_bench: sanity-en
+  sanity_max_error_rate: 0.15

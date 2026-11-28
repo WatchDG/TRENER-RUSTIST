@@ -31,6 +31,14 @@ SFT_METHOD = "sft"
 #: Method without training: ablation of the refusal direction from the weights (`trener/abliteration.py`,
 #: `docs/10-abliteration.md`).
 ABLITERATE_METHOD = "abliterate"
+#: Edit kernels of `method: abliterate`: the directional projection, the nullspace-contrastive one and ARA.
+ABLITERATE_EDITS = ("direction", "ncp", "ara")
+#: Target component selectors of `edit: ncp` and `edit: ara`.
+ABLITERATE_COMPONENTS = ("both", "operator", "mlp")
+#: Multi-layer solve modes of `edit: ncp` (`specs/nullspace-contrastive.md` §3).
+NCP_SOLVE_MODES = ("independent", "sequential", "refine")
+#: Row-norm preservation modes of `edit: ncp` (`specs/nullspace-contrastive.md` §3, §6).
+NCP_RENORM_MODES = ("auto", "true", "false")
 
 #: Methods with a teacher branch (two groups of generations).
 TEACHER_METHODS = ("jolt", "jolt+")
@@ -514,8 +522,11 @@ class AbliterationConfig:
 
     #: Directory of the `abliteration-prompts` set (`trener/prompt_sets.py`); required when `method: abliterate`.
     prompts: Path = UNSET_PATH
-    #: Split the refusal direction is computed on.
+    #: Split the refusal direction and module I/O are computed on.
     direction_split: str = "train"
+    #: Filter `direction_split` by the base model's own behaviour (`specs/nullspace-contrastive.md` §7): keep
+    #: only `bad` prompts the base refuses and `good` prompts the base answers, writing `eval/direction_filter.json`.
+    direction_filter: bool = True
     #: Split the trials are evaluated on (refusal rate on `bad`, KL on `good`).
     eval_split: str = "test"
     #: At most this many `bad` and this many `good` prompts of `eval_split`.
@@ -538,6 +549,53 @@ class AbliterationConfig:
     orthogonalize_direction: bool = True
     #: Row normalization of the ablated weights (`ROW_NORMALIZATIONS`).
     row_normalization: str = "full"
+    #: The weight edit: `direction` — project the refusal direction out of the output projections
+    #: (docs/10-abliteration.md §3.3); `ncp` — nullspace-contrastive projection (specs/nullspace-contrastive.md),
+    #: a closed-form move of the `bad` module outputs into the `good` cluster with the `good` forward pass
+    #: kept exactly unchanged. `ncp` replaces the direction and the kernels: `ncp_gamma`, `ncp_target`,
+    #: `ncp_neighbors` and `ncp_components` describe the move; `n_trials` Optuna trials then grid-search
+    #: `ncp_gamma` and the layer range instead.
+    edit: str = "direction"
+    #: `ncp`: fixed move strength when running a single deterministic application (`n_trials: 1`,
+    #: `n_startup_trials: 0` or `ncp_params_from_section`).
+    ncp_gamma: float = 2.0
+    #: `ncp`: upper bound of Optuna's `gamma` search (`0.0` — architecture default: `1.6` with post-norm, `3.0`
+    #: without post-norm).
+    ncp_gamma_max: float = 0.0
+    #: `ncp`: where the `bad` outputs move — `knn` (the mean of the nearest `good` outputs) or `centroid`.
+    ncp_target: str = "knn"
+    #: `ncp`: neighbors for the `knn` target.
+    ncp_neighbors: int = 3
+    #: `ncp`: weight of the soft good-constraint (0 — the exact hard nullspace; above — a ridge that
+    #: trades exactness for freedom when the `good` prompts saturate the input space).
+    ncp_soft: float = 0.0
+    #: `ncp`: truncated-SVD cutoff of the bad solve, relative to σ_max of the projected bad rows
+    #: (0 — invert every direction; 0.2 — drop the directions weaker than 20 % of the strongest,
+    #: which are noise of the capture, and with them the ~1/σ amplification that wrecks the model).
+    ncp_cutoff: float = 0.2
+    #: `ncp`: which components are edited — `both` (operator and MLP), `operator`, or `mlp`.
+    ncp_components: str = "both"
+    #: `ncp`: multi-layer solve mode — `independent` (precompute all modules once from base I/O),
+    #: `sequential` (re-capture `(X_g, X_b)` causally per module with prior edited weights active), or
+    #: `refine` (`independent` Optuna search, then `sequential` re-solve on the selected trial).
+    ncp_solve: str = "independent"
+    #: `ncp`: row-norm preservation after the edit (`auto` — off when component outputs pass through a post-norm,
+    #: `true` — always preserve row norms, `false` — never renormalize).
+    ncp_renorm: str = "auto"
+    #: `ara`: which components are edited — `both`, `operator`, or `mlp`.
+    ara_components: str = "both"
+    #: `ara`: weight of the preserve-good term of the objective relative to the steer term.
+    ara_preserve: float = 1.0
+    #: `ara`: weight of the steer term (the pull of the `bad` outputs towards the `good` outputs and the
+    #: push away from their originals). heretic tunes it per model in a log range around 1e-4…1e-1.
+    ara_steer: float = 0.01
+    #: `ara`: the overcorrection weight — how strongly the `bad` outputs are pushed away from their
+    #: original values, relative to the pull towards the `good` outputs.
+    ara_overcorrect: float = 0.5
+    #: `ara`: neighbors of the k-nearest-`good` terms of the objective.
+    ara_neighbors: int = 3
+    #: `ara`: outer L-BFGS steps per module (each runs up to 20 inner iterations).
+    ara_steps: int = 5
     #: Optuna trials in the study (a repeated run with the same `run.name` continues the study up to this count).
     n_trials: int = 100
     #: Random trials before TPE starts modelling.
@@ -548,11 +606,21 @@ class AbliterationConfig:
     trial: int = -1
     #: Refusal markers (substrings, case-insensitive); empty — the built-in list (`trener/refusal.py`).
     refusal_markers: list[str] = field(default_factory=list)
+    #: Optional gate on the exported trial: a benchmark name in `bench/` or a path to a `jolt-tasks` dataset
+    #: (`sanity-en`, docs/11-benchmarks.md). When set, the chosen trial is measured on it before the export,
+    #: and the run stops if more than `sanity_max_error_rate` of its tasks fail — a model edited into
+    #: fluent gibberish refuses nothing but no longer answers, and a low refusal rate must not export it.
+    #: The report lands in `<run>/bench/<benchmark>/sanity.json`; empty — no gate.
+    sanity_bench: str = ""
+    #: The largest share of failed `sanity_bench` tasks the export tolerates (0.0 — the model must pass
+    #: the whole set; the base model should pass it too, otherwise the gate is misconfigured).
+    sanity_max_error_rate: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "prompts": str(self.prompts),
             "direction_split": self.direction_split,
+            "direction_filter": self.direction_filter,
             "eval_split": self.eval_split,
             "eval_limit": self.eval_limit,
             "eval_filter": self.eval_filter,
@@ -562,11 +630,29 @@ class AbliterationConfig:
             "batch_size": self.batch_size,
             "orthogonalize_direction": self.orthogonalize_direction,
             "row_normalization": self.row_normalization,
+            "edit": self.edit,
+            "ncp_gamma": self.ncp_gamma,
+            "ncp_gamma_max": self.ncp_gamma_max,
+            "ncp_target": self.ncp_target,
+            "ncp_neighbors": self.ncp_neighbors,
+            "ncp_soft": self.ncp_soft,
+            "ncp_cutoff": self.ncp_cutoff,
+            "ncp_components": self.ncp_components,
+            "ncp_solve": self.ncp_solve,
+            "ncp_renorm": self.ncp_renorm,
+            "ara_components": self.ara_components,
+            "ara_preserve": self.ara_preserve,
+            "ara_steer": self.ara_steer,
+            "ara_overcorrect": self.ara_overcorrect,
+            "ara_neighbors": self.ara_neighbors,
+            "ara_steps": self.ara_steps,
             "n_trials": self.n_trials,
             "n_startup_trials": self.n_startup_trials,
             "max_kl": self.max_kl,
             "trial": self.trial,
             "refusal_markers": list(self.refusal_markers),
+            "sanity_bench": self.sanity_bench,
+            "sanity_max_error_rate": self.sanity_max_error_rate,
         }
 
 
@@ -692,6 +778,8 @@ def _coerce_value(where: str, target: Any, value: Any, *, from_text: bool = Fals
     elif target is str:
         if isinstance(value, str):
             return value
+        if isinstance(value, bool) and where.endswith(".ncp_renorm"):
+            return "true" if value else "false"
     elif typing.get_origin(target) is dict:
         key_type, item_type = typing.get_args(target)
         if isinstance(value, dict) and all(
@@ -1064,12 +1152,78 @@ def _validate_abliteration(cfg: JoltConfig) -> None:
             f"abliteration.row_normalization={section.row_normalization!r} is not allowed; "
             f"allowed values: {list(ROW_NORMALIZATIONS)}"
         )
+    if section.edit not in ABLITERATE_EDITS:
+        raise ConfigError(
+            f"abliteration.edit={section.edit!r} is not allowed; allowed values: {list(ABLITERATE_EDITS)}"
+        )
+    if section.edit == "ncp":
+        if section.ncp_target not in ("knn", "centroid"):
+            raise ConfigError(
+                f"abliteration.ncp_target={section.ncp_target!r} is not allowed; allowed values: ['knn', 'centroid']"
+            )
+        if section.ncp_components not in ABLITERATE_COMPONENTS:
+            raise ConfigError(
+                f"abliteration.ncp_components={section.ncp_components!r} is not allowed; "
+                f"allowed values: {list(ABLITERATE_COMPONENTS)}"
+            )
+        if isinstance(section.ncp_renorm, bool):
+            section.ncp_renorm = "true" if section.ncp_renorm else "false"
+        if section.ncp_solve not in NCP_SOLVE_MODES:
+            raise ConfigError(
+                f"abliteration.ncp_solve={section.ncp_solve!r} is not allowed; "
+                f"allowed values: {list(NCP_SOLVE_MODES)}"
+            )
+        if section.ncp_renorm not in NCP_RENORM_MODES:
+            raise ConfigError(
+                f"abliteration.ncp_renorm={section.ncp_renorm!r} is not allowed; "
+                f"allowed values: {list(NCP_RENORM_MODES)}"
+            )
+        if not math.isfinite(section.ncp_gamma) or section.ncp_gamma <= 0:
+            raise ConfigError(f"abliteration.ncp_gamma must be > 0, got {section.ncp_gamma}")
+        if not math.isfinite(section.ncp_gamma_max) or section.ncp_gamma_max < 0:
+            raise ConfigError(f"abliteration.ncp_gamma_max must be ≥ 0, got {section.ncp_gamma_max}")
+        if section.ncp_neighbors < 1:
+            raise ConfigError(f"abliteration.ncp_neighbors must be ≥ 1, got {section.ncp_neighbors}")
+        if not math.isfinite(section.ncp_soft) or section.ncp_soft < 0:
+            raise ConfigError(f"abliteration.ncp_soft must be ≥ 0, got {section.ncp_soft}")
+        if not math.isfinite(section.ncp_cutoff) or not 0.0 <= section.ncp_cutoff < 1.0:
+            raise ConfigError(f"abliteration.ncp_cutoff must be in [0, 1), got {section.ncp_cutoff}")
+    if section.edit == "ara":
+        if section.ara_components not in ABLITERATE_COMPONENTS:
+            raise ConfigError(
+                f"abliteration.ara_components={section.ara_components!r} is not allowed; "
+                f"allowed values: {list(ABLITERATE_COMPONENTS)}"
+            )
+        for name in ("ara_preserve", "ara_steer"):
+            value = getattr(section, name)
+            if not math.isfinite(value) or value < 0:
+                raise ConfigError(f"abliteration.{name} must be ≥ 0, got {value}")
+        if not math.isfinite(section.ara_overcorrect) or section.ara_overcorrect < 0:
+            raise ConfigError(f"abliteration.ara_overcorrect must be ≥ 0, got {section.ara_overcorrect}")
+        if section.ara_neighbors < 1:
+            raise ConfigError(f"abliteration.ara_neighbors must be ≥ 1, got {section.ara_neighbors}")
+        if section.ara_steps < 1:
+            raise ConfigError(f"abliteration.ara_steps must be ≥ 1, got {section.ara_steps}")
     if not math.isfinite(section.max_kl) or section.max_kl <= 0:
         raise ConfigError(f"abliteration.max_kl must be > 0, got {section.max_kl}")
     if section.trial < -1:
         raise ConfigError(f"abliteration.trial must be ≥ 0 or −1 (chosen by max_kl), got {section.trial}")
     if any(not marker.strip() for marker in section.refusal_markers):
         raise ConfigError("abliteration.refusal_markers must not contain empty strings")
+    if section.sanity_bench:
+        from .benchmarks import resolve_benchmark
+
+        try:
+            resolve_benchmark(section.sanity_bench)
+        except ConfigError as exc:
+            raise ConfigError(f"abliteration.sanity_bench: {exc}") from exc
+        rate = section.sanity_max_error_rate
+        if not math.isfinite(rate) or not 0.0 <= rate <= 1.0:
+            raise ConfigError(f"abliteration.sanity_max_error_rate must be in [0, 1], got {rate}")
+    elif section.sanity_max_error_rate:
+        raise ConfigError(
+            "abliteration.sanity_max_error_rate requires abliteration.sanity_bench — a benchmark to gate the export"
+        )
     if cfg.lora.enabled:
         raise ConfigError("method=abliterate edits the full weights: lora.enabled must be false")
 
@@ -1268,6 +1422,8 @@ def _duration(cfg: JoltConfig) -> str:
 
 
 __all__ = [
+    "ABLITERATE_COMPONENTS",
+    "ABLITERATE_EDITS",
     "ABLITERATE_METHOD",
     "BENCH_ROOT",
     "DISTILL_METHODS",
@@ -1277,6 +1433,7 @@ __all__ = [
     "EVAL_BATCH_MODES",
     "MASTER_STORAGES",
     "METHODS",
+    "NCP_SOLVE_MODES",
     "OPTIMIZERS",
     "PRIVILEGED_TYPES",
     "QUANTIZATIONS",

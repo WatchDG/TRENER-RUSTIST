@@ -1,6 +1,6 @@
 # Smoke preset for abliteration (docs/10-abliteration.md): the example prompt set, 4 Optuna trials, short answers.
 # Checks the pipeline end to end: directions, study, export of checkpoints/final and model/.
-# The example set is too small for a usable refusal direction: for an experiment use configs/abliterate_lfm3.yaml
+# The example set is too small for a usable refusal direction: for an experiment use configs/abliterate/abliterate_lfm3.yaml
 # with your own prompt set.
 run:
   name: smoke_abliterate_lfm3
