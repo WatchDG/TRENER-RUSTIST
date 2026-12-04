@@ -158,6 +158,9 @@ class ModelConfig:
     #: Short convolution of a packed row with gradients through Triton kernels (`trener.conv`) instead of `unfold` +
     #: `einsum` (LFM3 `conv` layers; CUDA and Triton only).
     conv_kernel: bool = False
+    #: Attention of a packed row as one FlexAttention kernel per layer (`trener.attention_flex`) instead of
+    #: per-document SDPA calls: no `repeat_kv` copies, no bucket gathers (CUDA and Triton only; `jolt_flex`).
+    flex_attention: bool = False
     #: Module groups trained without LoRA (`language`, `vision`, `projector` — `trener.architectures`); empty — all
     #: groups of the model. The other groups are frozen and get no master weights.
     trainable: list[str] = field(default_factory=list)
@@ -206,6 +209,7 @@ class ModelConfig:
             "selective_checkpointing": self.selective_checkpointing,
             "checkpoint_free_layers": self.checkpoint_free_layers,
             "conv_kernel": self.conv_kernel,
+            "flex_attention": self.flex_attention,
             "trainable": list(self.trainable),
             "language_layers": list(self.language_layers),
             "trainable_weights": copy.deepcopy(self.trainable_weights),

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `model.flex_attention` (`jolt_flex`, `trener/attention_flex.py`): the attention of a packed row as one
+  FlexAttention kernel per layer — document-causal `BlockMask` per row layout, head groups read directly
+  without `repeat_kv`, no bucket gathers/scatters. Off by default; CUDA + Triton only, everything else falls
+  back to the per-document SDPA path. Measured on the rust-std workload (RTX 4090): step time equal to the
+  reference within noise (3.59 s vs 3.51 s median) but reserved VRAM 15.6 GB instead of 16.9 GB — the memory
+  headroom is the reason to keep the option, the speed is not there yet (per-row `BlockMask` creation costs
+  ~4 ms per unique row layout; an analytic mask construction is the known follow-up).
+
+### Changed
+
+- Packed-row inputs are assembled with vectorized numpy concatenation instead of per-token Python loops:
+  `Document.item_pair` hands out the stored arrays (read-only), `_score_packed` concatenates per-document
+  pieces (~2.2 ms → ~0.02 ms of host time per row; the integer values are bit-identical).
+- `configs/sft_rust_cargo.yaml` and `configs/sft_lfm3_omni_fleurs_ru.yaml` enable the speedups measured in
+  v0.11/v0.12 on the same model and hardware (`conv_kernel`, `sft.fused_loss` on the text-only cargo preset,
+  `optim.fused_step`, `checkpoint_free_layers: 12`, `release_cache: false` on cargo): the cargo preset was
+  measured at 4.53 s/step without them against 3.51 s/step of the equivalently configured std preset.
+
 ## [0.20.0] - 2026-12-04
 
 ### Added

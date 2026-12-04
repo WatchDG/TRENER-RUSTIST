@@ -23,6 +23,8 @@ model:
   attn_implementation: sdpa
   gradient_checkpointing: true
   compile_kernels: true
+  checkpoint_free_layers: 12  # the last layers are not recomputed in backward (measured on the text preset)
+  conv_kernel: true           # Triton short convolution with gradients instead of unfold + einsum
   trainable: [language, audio, voice]
   audio_max_seconds: 30.0
 sft:
@@ -43,6 +45,7 @@ optim:
   schedule: cosine
   warmup_steps: 8
   master_storage: split
+  fused_step: true          # compiled Adafactor step
 eval:
   every_epochs: 1          # text NLL, speech loss, TTS round trip CER and ASR CER on FLEURS dev
   split: test

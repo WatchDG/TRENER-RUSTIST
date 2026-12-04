@@ -42,6 +42,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import torch
 from torch.utils.checkpoint import checkpoint
 
@@ -304,9 +305,15 @@ def _score_speech(
         speech.values[owner] = value if grad else value.detach()
 
 
-def _long_tensor(values: Sequence[int], device: torch.device) -> torch.Tensor:
+def _long_tensor(values: Sequence[int] | np.ndarray, device: torch.device) -> torch.Tensor:
     """int64 vector on `device`; on CUDA through pinned memory, so the copy does not wait for the GPU."""
-    tensor = torch.tensor(values, dtype=torch.long)
+    if isinstance(values, np.ndarray):
+        array = np.ascontiguousarray(values, dtype=np.int64)
+        if not array.flags.writeable:
+            array = array.copy()
+        tensor = torch.from_numpy(array)
+    else:
+        tensor = torch.tensor(values, dtype=torch.long)
     if device.type != "cuda":
         return tensor.to(device)
     return tensor.pin_memory().to(device, non_blocking=True)
@@ -518,26 +525,40 @@ def _score_packed(
 
     results: list[torch.Tensor] = [torch.empty(0)] * len(items)
     for members in rows:
-        token_ids: list[int] = []
-        position_ids: list[int] = []
-        columns: list[int] = []
-        target_ids: list[int] = []
+        # vectorized assembly: numpy concatenation instead of per-token Python loops (the row repeats every epoch)
+        token_parts: list[np.ndarray] = []
+        position_parts: list[np.ndarray] = []
+        column_parts: list[np.ndarray] = []
+        target_parts: list[np.ndarray] = []
         completion_lengths: list[int] = []
         frames: list[tuple[int, list[int], torch.Tensor]] = []
+        offset = 0
         for index in members:
             prompt, completion = items[index]
-            offset = len(token_ids)
+            prompt_array = np.asarray(prompt, dtype=np.int64)
+            completion_array = np.asarray(completion, dtype=np.int64)
             found = _speech_frames(policy, prompt, completion, media[index] if media else None) if speech else None
             if found is not None:
                 frames.append((index, [offset + position for position in found[0]], found[1]))
-            token_ids.extend(int(token) for token in prompt)
-            token_ids.extend(int(token) for token in completion)
-            position_ids.extend(range(len(prompt) + len(completion)))
+            token_parts.append(prompt_array)
+            token_parts.append(completion_array)
+            width = len(prompt_array) + len(completion_array)
+            position_parts.append(np.arange(width, dtype=np.int64))
             # the logit at position `offset + P−1+t` predicts completion token `t`
-            positions_kept = _kept_positions(completion, masks[index] if masks else None)
-            columns.extend(offset + len(prompt) - 1 + position for position in positions_kept)
-            target_ids.extend(int(completion[position]) for position in positions_kept)
-            completion_lengths.append(len(positions_kept))
+            mask = masks[index] if masks else None
+            kept = (
+                np.arange(len(completion_array), dtype=np.int64)
+                if mask is None
+                else np.flatnonzero(np.asarray(mask, dtype=bool)).astype(np.int64)
+            )
+            column_parts.append(kept + (offset + len(prompt_array) - 1))
+            target_parts.append(completion_array[kept])
+            completion_lengths.append(len(kept))
+            offset += width
+        token_ids = np.concatenate(token_parts)
+        position_ids = np.concatenate(position_parts)
+        columns = np.concatenate(column_parts)
+        target_ids = np.concatenate(target_parts)
         add_stat(stats, "real_tokens", len(token_ids))
         add_stat(stats, "batch_tokens", len(token_ids))
 
@@ -590,7 +611,7 @@ def _score_packed(
                     speech,
                     grad,
                 )
-            if target_ids:
+            if len(target_ids):
                 flat = _flat_logprobs(hidden_states[column_index], targets, lm_head, chunk, grad, bias, fused_head, cap)
                 values = list((flat if grad else flat.detach()).split(completion_lengths))
             else:

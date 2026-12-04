@@ -223,3 +223,39 @@ def test_bucketed_documents_match_block_mask(window: int | None, documents: list
     assert torch.allclose(actual, expected, atol=1e-5)
     for got, want in zip(actual_grads, expected_grads, strict=True):
         assert torch.allclose(got, want, atol=1e-4)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="flex attention requires CUDA")
+@pytest.mark.parametrize("window", [None, 50])
+def test_flex_attention_matches_document_path(window: int | None) -> None:
+    """FlexAttention of the packed row equals the per-document SDPA path; outputs and gradients.
+
+    bf16 shapes of the real training rows (the Triton kernel has no fp32/small-head choice): outputs
+    within bf16 rounding, gradients within bf16 accumulation order (~0.5% of the magnitude).
+    """
+    from trener.attention import jolt_flex_attention
+    from trener.attention_flex import flex_attention_applies
+
+    if not flex_attention_applies(torch.device("cuda")):
+        pytest.skip("no Triton")
+    heads, kv_heads, dim = 8, 2, 128
+    documents = (100, 200, 56)
+    total = sum(documents)
+    torch.manual_seed(0)
+    module = SimpleNamespace(num_key_value_groups=heads // kv_heads, is_causal=True)
+    inputs = [
+        torch.randn(1, heads if i == 0 else kv_heads, total, dim, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+        for i in range(3)
+    ]
+    kwargs = dict(scaling=None, sliding_window=window, **{DOCUMENTS_KWARG: documents})
+    expected, _ = jolt_sdpa_attention(module, *inputs, None, **kwargs)
+    expected_grads = torch.autograd.grad(expected.square().sum(), inputs)
+    actual, _ = jolt_flex_attention(module, *inputs, None, **kwargs)
+    assert torch.allclose(actual, expected, atol=8e-3), (actual - expected).abs().max()
+    # one graph, two backwards: recompute the expected output the same way autograd would
+    expected2, _ = jolt_sdpa_attention(module, *inputs, None, **kwargs)
+    actual_grads = torch.autograd.grad(actual.square().sum(), inputs)
+    expected_grads = torch.autograd.grad(expected2.square().sum(), inputs)
+    for got, want in zip(actual_grads, expected_grads, strict=True):
+        # bf16 accumulation order: the error scales with the largest magnitude of the reduction, not the element
+        assert (got - want).abs().max() / want.abs().max() < 1e-2

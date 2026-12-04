@@ -26,11 +26,45 @@ from transformers import AttentionInterface
 from transformers.integrations.sdpa_attention import repeat_kv, sdpa_attention_forward
 from transformers.masking_utils import AttentionMaskInterface, sdpa_mask
 
+from .attention_flex import document_attention_flex, flex_attention_applies, warn_once
+
 #: Function name in the `transformers` registries (`config._attn_implementation`).
 JOLT_SDPA = "jolt_sdpa"
 
+#: Same as `jolt_sdpa`, but the packed row is one FlexAttention kernel per layer (`trener.attention_flex`).
+JOLT_FLEX = "jolt_flex"
+
 #: Model forward argument with the document lengths of a packed row.
 DOCUMENTS_KWARG = "jolt_documents"
+
+
+def _jolt_attention(
+    module: torch.nn.Module,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    dropout: float,
+    scaling: float | None,
+    flex: bool,
+    kwargs: dict[str, Any],
+) -> tuple[torch.Tensor, None]:
+    documents = kwargs.pop(DOCUMENTS_KWARG, None)
+    batch, heads, q_len, _ = query.shape
+    if documents is not None and batch == 1 and q_len == key.shape[2] == sum(documents):
+        window = kwargs.get("sliding_window")
+        if flex and dropout == 0.0 and flex_attention_applies(query.device):
+            try:
+                return document_attention_flex(query, key, value, documents, window, scaling)
+            except Exception as exc:
+                warn_once(f"model.flex_attention: the kernel failed ({exc}) — the per-document SDPA path stays")
+        return _document_attention(query, key, value, documents, window, dropout, scaling)
+    shared_mask = attention_mask is None or (
+        attention_mask.dim() == 4 and attention_mask.shape[1] == attention_mask.shape[2] == 1
+    )
+    if q_len == 1 and heads > key.shape[1] and shared_mask and kwargs.get("position_bias") is None:
+        return _decode_attention(query, key, value, attention_mask, dropout, scaling)
+    return sdpa_attention_forward(module, query, key, value, attention_mask, dropout=dropout, scaling=scaling, **kwargs)
 
 
 def jolt_sdpa_attention(
@@ -44,16 +78,21 @@ def jolt_sdpa_attention(
     **kwargs: Any,
 ) -> tuple[torch.Tensor, None]:
     """SDPA: per document for a packed row, without K/V copies for the decode step, otherwise the standard path."""
-    documents = kwargs.pop(DOCUMENTS_KWARG, None)
-    batch, heads, q_len, _ = query.shape
-    if documents is not None and batch == 1 and q_len == key.shape[2] == sum(documents):
-        return _document_attention(query, key, value, documents, kwargs.get("sliding_window"), dropout, scaling)
-    shared_mask = attention_mask is None or (
-        attention_mask.dim() == 4 and attention_mask.shape[1] == attention_mask.shape[2] == 1
-    )
-    if q_len == 1 and heads > key.shape[1] and shared_mask and kwargs.get("position_bias") is None:
-        return _decode_attention(query, key, value, attention_mask, dropout, scaling)
-    return sdpa_attention_forward(module, query, key, value, attention_mask, dropout=dropout, scaling=scaling, **kwargs)
+    return _jolt_attention(module, query, key, value, attention_mask, dropout, scaling, False, kwargs)
+
+
+def jolt_flex_attention(
+    module: torch.nn.Module,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    dropout: float = 0.0,
+    scaling: float | None = None,
+    **kwargs: Any,
+) -> tuple[torch.Tensor, None]:
+    """`jolt_sdpa` with the packed row as one FlexAttention kernel per layer; every other shape as `jolt_sdpa`."""
+    return _jolt_attention(module, query, key, value, attention_mask, dropout, scaling, True, kwargs)
 
 
 #: A document joins a bucket while its length is at least this fraction of the bucket's longest document.
@@ -230,19 +269,22 @@ def _decode_attention(
 
 AttentionInterface.register(JOLT_SDPA, jolt_sdpa_attention)
 AttentionMaskInterface.register(JOLT_SDPA, sdpa_mask)
+AttentionInterface.register(JOLT_FLEX, jolt_flex_attention)
+AttentionMaskInterface.register(JOLT_FLEX, sdpa_mask)
 
 
 def _inside(name: str, prefixes: Sequence[str]) -> bool:
     return any(prefix and (name == prefix or name.startswith(prefix + ".")) for prefix in prefixes)
 
 
-def use_jolt_attention(model: torch.nn.Module, *, skip: Sequence[str] = ()) -> bool:
-    """Switches the model configs from `sdpa` to `jolt_sdpa`; `True` if anything was switched.
+def use_jolt_attention(model: torch.nn.Module, *, skip: Sequence[str] = (), flex: bool = False) -> bool:
+    """Switches the model configs from `sdpa` to `jolt_sdpa` (`jolt_flex` with `flex`); `True` if switched.
 
     `skip` — module path prefixes whose configs stay as they are (the vision tower of a vision-language model:
     its bidirectional attention over image patches needs neither per-document attention nor the decode step).
     The configs of the skipped modules are kept even when other modules share them.
     """
+    implementation = JOLT_FLEX if flex else JOLT_SDPA
     skipped = {
         id(config)
         for name, module in model.named_modules()
@@ -255,10 +297,10 @@ def use_jolt_attention(model: torch.nn.Module, *, skip: Sequence[str] = ()) -> b
         if hasattr(config, "_attn_implementation_internal"):
             # the setter of a composite config (LFM3-VL) would switch its sub-configs too, the vision one included:
             # each config is switched on its own, by the modules that use it
-            config._attn_implementation_internal = JOLT_SDPA
+            config._attn_implementation_internal = implementation
         else:
-            config._attn_implementation = JOLT_SDPA
+            config._attn_implementation = implementation
     return bool(switched)
 
 
-__all__ = ["DOCUMENTS_KWARG", "JOLT_SDPA", "jolt_sdpa_attention", "use_jolt_attention"]
+__all__ = ["DOCUMENTS_KWARG", "JOLT_FLEX", "JOLT_SDPA", "jolt_sdpa_attention", "use_jolt_attention"]

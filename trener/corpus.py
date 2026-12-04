@@ -132,9 +132,9 @@ class Document:
         """The mask of `score_sequences` (`None` — every completion token is a text target)."""
         return self.mask.tolist() if self.mask is not None else None
 
-    def item_pair(self) -> tuple[list[int], list[int]]:
-        """Pair (prompt, completion) for `score_sequences`."""
-        return self.prompt.tolist(), self.completion.tolist()
+    def item_pair(self) -> tuple[np.ndarray, np.ndarray]:
+        """Pair (prompt, completion) for `score_sequences`: the stored arrays themselves, read-only for the caller."""
+        return self.prompt, self.completion
 
 
 @dataclass

@@ -37,6 +37,7 @@ from .architectures import (
     read_architecture,
 )
 from .attention import use_jolt_attention
+from .attention_flex import flex_attention_applies
 from .chat_format import load_tokenizer
 from .config import JoltConfig, LoraConfig
 from .fusion import fuse_model
@@ -440,6 +441,7 @@ def build_policy(
     trainable_weights: Sequence[dict[str, Any]] = (),
     media: MediaEncoder | None = None,
     partial_backward: bool = True,
+    flex_attention: bool = False,
 ) -> Policy:
     """Builds a `Policy` from a ready model and tokenizer.
 
@@ -484,8 +486,16 @@ def build_policy(
     _set_use_cache(model, True)
     if lora is not None and not quantized:
         lora_state = apply_lora(model, lora, language_layers=language_layers)
-    # `sdpa` → `jolt_sdpa`: same formula, faster packing and decoding; the vision tower keeps its own attention
-    use_jolt_attention(model, skip=architecture.prefixes(MEDIA_GROUPS))
+    # `sdpa` → `jolt_sdpa`/`jolt_flex`: same formula, faster packing and decoding; the vision tower keeps its attention
+    flex = flex_attention
+    if flex and (device.type != "cuda" or not flex_attention_applies(device)):
+        warnings.warn(
+            "model.flex_attention: requires CUDA and Triton — the per-document SDPA path stays",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        flex = False
+    use_jolt_attention(model, skip=architecture.prefixes(MEDIA_GROUPS), flex=flex)
 
     split = with_master and master_storage == "split"
     offload = split and bool(master_offload)
@@ -633,6 +643,7 @@ def load_policy(cfg: JoltConfig, *, with_master: bool = True) -> Policy:
         trainable_weights=cfg.model.trainable_weights if with_master else (),
         media=media,
         partial_backward=cfg.model.partial_backward,
+        flex_attention=bool(cfg.model.flex_attention),
     )
     policy.set_gradient_checkpointing(
         cfg.model.gradient_checkpointing,
