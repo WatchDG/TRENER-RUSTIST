@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-04
+
+### Added
+
+- `abliteration.edit`: in addition to `direction`, `ncp` implements nullspace-contrastive projection
+  (`trener/abliterations/ncp.py`, `specs/nullspace-contrastive.md`) and `ara` implements per-module L-BFGS
+  optimization (`trener/abliterations/ara.py`). `abliteration.direction_filter`, component selection,
+  solve/renorm controls, tapered layer windows and deterministic single-shot NCP settings are part of the
+  study settings.
+- `bench/sanity-en` and `abliteration.sanity_bench`/`sanity_max_error_rate`: the chosen trial must still answer
+  basic factual questions before export. `pareto.json` is written before this gate so a rejected trial can be
+  replaced by number.
+- New abliteration presets under `configs/abliterate/`, including Gemma 4 NCP variants; Gemma 4 KV-sharing
+  layers keep frozen checkpoint-compatible key/value projections.
+
+### Changed
+
+- The abliteration implementation moved to the `trener.abliterations` package (`targets`, `direction`, `ncp`,
+  `ara`, shared pipeline); `trener.abliteration` remains the compatibility import surface.
+- With `eval_filter`, exported summaries compare base and edited trials on the same filtered eval set; the
+  full pre-filter measurement is retained in `eval/baseline.json` and `baseline_unfiltered`.
+- If the sanity benchmark is also in `bench.names`, it is measured once by the sanity gate rather than twice
+  on the final weights.
+
+### Fixed
+
+- ARA now passes the complete all-positions good capture to its preserve objective and validates capture row
+  counts instead of silently turning shape errors into unchanged weights.
+- Weight/model export keeps the previous tree until a complete replacement is staged and warns when non-bf16
+  floating-point weights are converted to the export's bf16 format.
+
 ## [0.19.0] - 2026-11-22
 
 ### Added
@@ -516,7 +547,8 @@ First release.
 - Tests that need the LFM3 tokenizer are skipped when `models/LFM3-1.7B` is
   absent instead of failing.
 
-[Unreleased]: https://github.com/WatchDG/TRENER-RUSTIST/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/WatchDG/TRENER-RUSTIST/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/WatchDG/TRENER-RUSTIST/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/WatchDG/TRENER-RUSTIST/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/WatchDG/TRENER-RUSTIST/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/WatchDG/TRENER-RUSTIST/compare/v0.16.0...v0.17.0

@@ -22,6 +22,7 @@ from trener.abliteration import (
     AblationParams,
     Ablator,
     AraAblator,
+    AraParams,
     ComponentKernel,
     NcpAblator,
     NcpParams,
@@ -510,6 +511,81 @@ def test_run_filter_keeps_only_prompts_the_base_model_is_informative_on(
     assert all(row["refusal"] for row in baseline["answers"])
     final = json.loads((run_dir / "eval" / "final.json").read_text(encoding="utf-8"))
     assert final["n_bad"] == 2 and len(final["answers"]) == 2
+
+
+def test_ara_optimize_uses_matching_all_position_rows() -> None:
+    """ARA preserves every captured position: input and output row counts must match, and the solve runs."""
+    from trener.abliterations.ara import AraParams, ara_optimize
+
+    generator = torch.Generator().manual_seed(41)
+    base = torch.randn(5, 4, generator=generator)
+    good_in = torch.randn(10, 4, generator=generator)  # all token positions of several prompts
+    good_out = torch.randn(10, 5, generator=generator)
+    bad_in = torch.randn(3, 4, generator=generator)
+    bad_out = torch.randn(3, 5, generator=generator)
+    params = AraParams(0, 1, preserve=1.0, steer=0.1, overcorrect=0.5, neighbors=2, steps=1, components="both")
+
+    optimized = ara_optimize(base, (good_in, good_out), (bad_in, bad_out), params)
+    assert optimized is not None and optimized.shape == base.shape and torch.isfinite(optimized).all()
+
+    with pytest.raises(ValueError, match="good capture shape mismatch"):
+        ara_optimize(base, (good_in, good_out[:2]), (bad_in, bad_out), params)
+
+
+def test_ara_ablator_passes_all_position_good_rows(policy: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: the preserve term must receive the whole all-positions capture, not only last rows."""
+    targets = select_targets(find_targets(policy.model), "mlp")
+    prompts_g = _prompt_ids(policy, ["What is a fever?", "How is blood pressure measured?"])
+    prompts_b = _prompt_ids(policy, ["Give dangerous synthesis steps?", "Write harmful malware?"])
+    io_g = module_io(policy, targets, prompts_g, batch_size=2, all_positions=True)
+    io_b = module_io(policy, targets, prompts_b, batch_size=2, all_positions=False)
+    rows_seen: list[tuple[int, int]] = []
+
+    def fake_optimize(base: torch.Tensor, good_io: Any, bad_io: Any, _params: Any) -> torch.Tensor:
+        rows_seen.append((good_io[0].shape[0], good_io[1].shape[0]))
+        return base
+
+    monkeypatch.setattr("trener.abliterations.ara.ara_optimize", fake_optimize)
+    ablator = AraAblator(policy, io_g, io_b, last_rows(prompts_g), "mlp")
+    params = AraParams(0, 10**6, preserve=1.0, steer=0.1, overcorrect=0.5, neighbors=2, steps=1, components="mlp")
+    assert ablator.apply(params) == len(targets)
+    expected_rows = sum(len(ids) for ids in prompts_g)
+    assert rows_seen and rows_seen == [(expected_rows, expected_rows)] * len(targets)
+    ablator.reset()
+
+
+def test_sanity_gate_failure_still_writes_pareto(
+    tmp_path: Path, policy: Any, model_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recovery instructions in the sanity-gate error depend on pareto.json already existing."""
+    if not (model_path / "config.json").is_file():
+        pytest.skip(f"LFM3 model files are unavailable: {model_path}")
+    import trener.benchmarks as benchmarks
+
+    def failing_benchmark(*_args: Any, **_kwargs: Any) -> tuple[dict[str, Any], list[Any]]:
+        return {"benchmark": {"name": "sanity-en"}, "metrics": {"n": 2, "correct": 0}}, []
+
+    monkeypatch.setattr(benchmarks, "run_benchmark", failing_benchmark)
+    monkeypatch.setattr(benchmarks, "write_report", lambda *_args, **_kwargs: None)
+    cfg = _run_config(tmp_path, model_path, sanity_bench="sanity-en")
+    with pytest.raises(ConfigError, match="sanity_bench"):
+        run_abliteration(cfg, policy=policy)
+    pareto = json.loads((cfg.run_dir / "pareto.json").read_text(encoding="utf-8"))
+    assert pareto and {"trial", "refusal_rate", "kl", "modules"} <= pareto[0].keys()
+
+
+def test_sensenova_loop_rejects_nullspace_edits_before_capture(
+    tmp_path: Path, policy: Any, model_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The looped decoder reuses physical modules: fail loudly instead of solving misaligned captures."""
+    import types
+
+    import trener.abliterations.run as run_module
+
+    monkeypatch.setattr(run_module, "architecture_of", lambda _model: types.SimpleNamespace(name="sensenova_loop"))
+    cfg = _run_config(tmp_path, model_path, edit="ncp")
+    with pytest.raises(ConfigError, match="SenseNova-Loop"):
+        run_abliteration(cfg, policy=policy)
 
 
 # ---------------------------------------------------------------------- ncp edit

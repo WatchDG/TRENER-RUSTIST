@@ -23,7 +23,6 @@ from pathlib import Path
 
 import torch
 import torch.linalg as LA
-import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -183,7 +182,7 @@ def main() -> None:
 
     def reset() -> None:
         with torch.no_grad():
-            for target, original in zip(targets, originals):
+            for target, original in zip(targets, originals, strict=True):
                 target.linear.weight.copy_(original.to(dtype))
         policy.reset_decoder()
 

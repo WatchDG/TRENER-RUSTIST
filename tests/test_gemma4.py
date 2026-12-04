@@ -332,7 +332,6 @@ _GEMMA_CONFIGS = (
 def test_attn_overrides_leave_text_and_video_on_sdpa() -> None:
     """Only `audio: eager` is set. Text and the vision tower (images and video) stay on sdpa."""
     from transformers import Gemma4AudioConfig, Gemma4ForConditionalGeneration, Gemma4VisionConfig
-
     from trener.architectures import GENERIC
     from trener.config import load_config
 

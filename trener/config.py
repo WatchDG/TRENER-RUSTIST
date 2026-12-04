@@ -552,9 +552,9 @@ class AbliterationConfig:
     #: The weight edit: `direction` — project the refusal direction out of the output projections
     #: (docs/10-abliteration.md §3.3); `ncp` — nullspace-contrastive projection (specs/nullspace-contrastive.md),
     #: a closed-form move of the `bad` module outputs into the `good` cluster with the `good` forward pass
-    #: kept exactly unchanged. `ncp` replaces the direction and the kernels: `ncp_gamma`, `ncp_target`,
-    #: `ncp_neighbors` and `ncp_components` describe the move; `n_trials` Optuna trials then grid-search
-    #: `ncp_gamma` and the layer range instead.
+    #: kept exactly unchanged; `ara` — per-module L-BFGS optimization of preserve/steer objectives.
+    #: `ncp` and `ara` do not use the directional kernels: their fixed objective settings come from the
+    #: `ncp_*`/`ara_*` fields, while Optuna samples the strength/layer-range parameters of each trial.
     edit: str = "direction"
     #: `ncp`: fixed move strength when running a single deterministic application (`n_trials: 1`,
     #: `n_startup_trials: 0` or `ncp_params_from_section`).

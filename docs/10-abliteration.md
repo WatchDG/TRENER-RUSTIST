@@ -222,7 +222,8 @@ objectives; the result is a Pareto front. With `edit: direction` the search spac
 last layer index, spans the mid and the late layers: the bad/good separation often peaks near the middle of
 the network (Gemma 4: layers 12–14 of 35), which a late-only space never edits.
 
-With `edit: ncp` the trials sample `gamma ∈ [0.5, 3.0]` and an inclusive/exclusive layer range
+With `edit: ncp` the trials sample `gamma ∈ [0.4, 1.6]` on architectures with post-norms and
+`gamma ∈ [0.5, 3.0]` otherwise, plus an inclusive/exclusive layer range
 `[start_layer, end_layer)`; the target, neighbors, soft weight, cutoff and components are config settings
 (a study of other values is refused). The edit itself is one deterministic solve per module
 ([specs/nullspace-contrastive.md](../specs/nullspace-contrastive.md)): an fp64 nullspace projector built
@@ -287,12 +288,16 @@ dropping already-answered `bad` prompts keeps non-refusal activations out of `X_
 refused `good` prompts prevents `ncp` from locking refusal representations into the protected basis `B`
 ([specs/nullspace-contrastive.md](../specs/nullspace-contrastive.md) §7); `eval/direction_filter.json`
 records the kept counts and dropped ids. On `eval_split`, `eval/filter.json` keeps the counts and ids of the
-dropped eval prompts, and `eval/baseline.json` keeps the answers of the full split before the filter. When
+dropped eval prompts, and `eval/baseline.json` keeps the answers of the full split before the filter. The
+`baseline` values of `abliteration.json`/`summary.md` are measured on the same filtered eval set as the trials
+(therefore the base refusal rate is 1.000 there); the full-split values are kept as `baseline_unfiltered`. When
 either filter leaves nothing on one side (`bad kept 0/n`), the run stops with a configuration error: choose
 another split or set the filter to `false`.
 
 Both filters are settings of the study: a repeated run with another value is refused, because the captures
-and objectives of the trials would not compare.
+and objectives of the trials would not compare. SenseNova-Loop is supported by `edit: direction` only for now:
+`ncp`/`ara` stop with a configuration error because the looped decoder reuses physical modules across visits
+and the single-visit capture does not define their nullspace constraints.
 
 ### 4.7 The sanity gate
 
@@ -300,7 +305,9 @@ and objectives of the trials would not compare.
 export and refuse to write the weights when the model fails more than `sanity_max_error_rate` of its tasks
 (default 0.0 — the whole set). The gate exists because the refusal objectives cannot see the damage: a model
 edited into fluent gibberish refuses nothing and scores a perfect refusal rate. `sanity-en`
-(docs/11-benchmarks.md) is written for this — capitals, counts, common knowledge; the base model should
+(docs/11-benchmarks.md) is written for this — capitals, counts, common knowledge; when it is also in
+`bench.names`, the generic final measurement skips it and the gate performs that single final measurement.
+The base model should
 pass it completely, otherwise the gate is misconfigured for that model. The measurement lands in
 `<run>/bench/<benchmark>/sanity.json` whether it passes or not, so a rejected trial can be inspected.
 When the gate rejects the automatically chosen trial, pick a gentler one by number with `abliteration.trial`

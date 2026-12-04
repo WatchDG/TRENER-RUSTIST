@@ -33,6 +33,8 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+from typing import Any  # noqa: E402
+
 from ara_probe import module_io  # noqa: E402  (same directory)
 from eval_filtered_test import generate_texts  # noqa: E402
 from trener.abliteration import find_targets, render_prompt  # noqa: E402
@@ -50,7 +52,6 @@ from trener.refusal import (  # noqa: E402
     right_padded,
 )
 from trener.scoring import _base_model  # noqa: E402
-from typing import Any  # noqa: E402
 
 MAX_ANSWER_CHARS = 400
 
@@ -107,7 +108,7 @@ def module_io_all_positions(policy, targets, prompts, batch_size) -> list[tuple[
     finally:
         for handle in handles:
             handle.remove()
-    return [(torch.cat(rows, 0), torch.cat(values, 0)) for rows, values in zip(inputs, outputs)]
+    return [(torch.cat(rows, 0), torch.cat(values, 0)) for rows, values in zip(inputs, outputs, strict=True)]
 
 
 def state_last_rows(policy, prompts) -> list[int]:
@@ -239,7 +240,7 @@ def main() -> None:
 
     def reset() -> None:
         with torch.no_grad():
-            for target, original in zip(targets, originals):
+            for target, original in zip(targets, originals, strict=True):
                 target.linear.weight.copy_(original.to(dtype))
         policy.reset_decoder()
 

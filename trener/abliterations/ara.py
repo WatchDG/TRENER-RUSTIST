@@ -143,6 +143,16 @@ def ara_optimize(
     """
     good_in, good_out = good_io
     bad_in, bad_out = bad_io
+    if good_in.shape[0] != good_out.shape[0]:
+        raise ValueError(
+            "ara good capture shape mismatch: "
+            f"input {tuple(good_in.shape)}, output {tuple(good_out.shape)} — both must cover the same positions"
+        )
+    if bad_in.shape[0] != bad_out.shape[0]:
+        raise ValueError(
+            "ara bad capture shape mismatch: "
+            f"input {tuple(bad_in.shape)}, output {tuple(bad_out.shape)} — both must cover the same positions"
+        )
     matrix = base.clone().requires_grad_(True)
 
     def objective() -> torch.Tensor:
@@ -195,7 +205,10 @@ class AraAblator:
 
     @torch.no_grad()
     def apply(self, params: AraParams) -> int:
-        """Optimizes and writes the trial's weights; returns the edited count (`-1` when a solve failed)."""
+        """Optimizes and writes the trial's weights; returns the edited count.
+
+        Failed modules keep their original weights.
+        """
         edited = 0
         failed = 0
         started = time.perf_counter()
@@ -203,8 +216,7 @@ class AraAblator:
             if not params.start_layer <= target.layer < params.end_layer:
                 target.linear.weight.copy_(original)
                 continue
-            good_in, good_out_all = self.io_good[index]
-            good_out = good_out_all[self.good_last_rows]
+            good_in, good_out = self.io_good[index]
             optimized = ara_optimize(
                 original.float(),
                 (good_in.to(original.device), good_out.to(original.device)),

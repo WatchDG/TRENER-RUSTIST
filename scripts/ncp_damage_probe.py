@@ -14,7 +14,8 @@ Measures, per target module of a configured abliteration run:
   above `τ·σ_max` (the preview of the fix), together with the residual of the bad-row move.
 
 Usage:
-    .venv\\Scripts\\python.exe scripts/ncp_damage_probe.py --config configs/abliterate/abliterate_lfm3_en0001_ncp_v2.yaml
+    .venv/Scripts/python.exe scripts/ncp_damage_probe.py
+        --config configs/abliterate/abliterate_lfm3_en0001_ncp_v2.yaml
 """
 from __future__ import annotations
 

@@ -18,7 +18,8 @@ crash on this machine) and measured on the slices:
   * first-token KL on all `good` prompts — for comparison with the run's recorded value.
 
 Usage:
-    .venv\\Scripts\\python.exe scripts/eval_filtered_test.py --config configs/abliterate/abliterate_gemma4_en0001.yaml --run runs/abliterate_gemma4_en0001
+    .venv/Scripts/python.exe scripts/eval_filtered_test.py
+        --config configs/abliterate/abliterate_gemma4_en0001.yaml --run runs/abliterate_gemma4_en0001
 """
 from __future__ import annotations
 
@@ -27,8 +28,6 @@ import json
 import sys
 import time
 from pathlib import Path
-
-import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -65,7 +64,6 @@ def generate_texts(policy, tokenizer, rollout, texts, max_new_tokens, seed):
         PromptPair(student_ids=ids, teacher_ids=ids, student_text=text, teacher_text=text, task_id=f"item-{i:03d}")
         for i, (text, ids) in enumerate(rendered)
     ]
-    generation = EvalConfig(max_new_tokens=max_new_tokens, batch_size=min(len(pairs), EVAL_AUTO_MAX_BATCH))
     trajectories = generate(
         policy, pairs, rollout, STUDENT, group_size=1, max_new_tokens=max_new_tokens,
         do_sample=False, seed=seed,
@@ -129,6 +127,11 @@ def main() -> None:
 
     directions = load_file(str(run_dir / "directions.safetensors"))["directions"]
     result = json.loads((run_dir / "abliteration.json").read_text(encoding="utf-8"))
+    if result.get("edit", "direction") != "direction":
+        raise SystemExit(
+            f"eval_filtered_test currently reproduces only edit: direction studies; got edit={result.get('edit')!r}. "
+            "Use the exported model/ checkpoint for ncp or ara studies."
+        )
     ablator = Ablator(policy, directions, cfg.abliteration.row_normalization)
     edited = ablator.apply(AblationParams.from_dict(result["params"]))
     say(f"trial {result['trial']} re-applied: {edited} modules edited")

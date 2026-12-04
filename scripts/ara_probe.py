@@ -88,7 +88,7 @@ def module_io(policy, targets, prompts, batch_size) -> list[tuple[torch.Tensor, 
     finally:
         for handle in handles:
             handle.remove()
-    return [(torch.cat(rows, 0), torch.cat(values, 0)) for rows, values in zip(inputs, outputs)]
+    return [(torch.cat(rows, 0), torch.cat(values, 0)) for rows, values in zip(inputs, outputs, strict=True)]
 
 
 def mean_knn(a: torch.Tensor, b: torch.Tensor, k: int) -> torch.Tensor:
@@ -198,7 +198,7 @@ def main() -> None:
 
     def reset() -> None:
         with torch.no_grad():
-            for target, original in zip(targets, originals):
+            for target, original in zip(targets, originals, strict=True):
                 target.linear.weight.copy_(original.to(dtype))
         policy.reset_decoder()
 

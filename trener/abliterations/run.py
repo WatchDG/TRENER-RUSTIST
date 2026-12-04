@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from .. import __version__
+from ..architectures import architecture_of
 from ..config import EVAL_AUTO_MAX_BATCH, ConfigError, EvalConfig, JoltConfig
 from ..prompt_sets import load_prompts, prompts_fingerprint, read_prompts_manifest
 from ..refusal import REFUSAL_MARKERS, first_token_logprobs, kl_first_token, refusal_rate
@@ -268,6 +269,23 @@ def _write_json(path: Path, payload: Any) -> None:
     os.replace(temporary, path)
 
 
+def _replace_tree(staging: Path, target: Path) -> None:
+    """Replaces `target` with a complete staging tree while keeping the previous tree until the last step."""
+    backup = target.with_name(target.name + ".old")
+    if backup.exists():
+        shutil.rmtree(backup)
+    if target.exists():
+        os.replace(target, backup)
+    try:
+        os.replace(staging, target)
+    except Exception:
+        if backup.exists() and not target.exists():
+            os.replace(backup, target)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup)
+
+
 def save_weights(policy: Policy, target: Path, result: dict[str, Any]) -> Path:
     """Writes `model.safetensors` (bf16, without tied duplicates) and `abliteration.json` atomically."""
     from safetensors.torch import save_file
@@ -280,15 +298,18 @@ def save_weights(policy: Policy, target: Path, result: dict[str, Any]) -> Path:
         for name, tensor in policy.model.state_dict().items()
         if name not in aliases
     }
+    floating_dtypes = {tensor.dtype for tensor in policy.model.state_dict().values() if tensor.is_floating_point()}
+    if floating_dtypes - {torch.bfloat16}:
+        logger.warning(
+            "abliteration export converts floating-point weights to bf16: %s", sorted(map(str, floating_dtypes))
+        )
     staging = target.with_name(target.name + ".tmp")
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
     save_file({name: tensor.contiguous() for name, tensor in state.items()}, str(staging / "model.safetensors"))
     _write_json(staging / RESULT_FILE, result)
-    if target.exists():
-        shutil.rmtree(target)
-    os.replace(staging, target)
+    _replace_tree(staging, target)
     return target
 
 
@@ -320,10 +341,14 @@ def export_model(cfg: JoltConfig, checkpoint: Path, target: Path, result: dict[s
     """Loadable model: the files of `model.path` + the checkpoint's weights + the change notice."""
     from ..sequence import build_dist
 
-    if target.exists() and (target / NOTICE_FILE).is_file():
-        shutil.rmtree(target)  # the model of a previous run of this study
-    build_dist(cfg, checkpoint, target)
-    (target / NOTICE_FILE).write_text(_notice(result), encoding="utf-8")
+    if target.exists() and not (target / NOTICE_FILE).is_file() and any(target.iterdir()):
+        raise ConfigError(f"refusing to replace a non-empty foreign directory: {target}")
+    staging = target.with_name(target.name + ".tmp")
+    if staging.exists():
+        shutil.rmtree(staging)
+    build_dist(cfg, checkpoint, staging)
+    (staging / NOTICE_FILE).write_text(_notice(result), encoding="utf-8")
+    _replace_tree(staging, target)
     return target
 
 
@@ -449,6 +474,11 @@ def run_abliteration(
         from ..trainer import load_model_weights
 
         load_model_weights(policy, init_from)
+    if section.edit in ("ncp", "ara") and architecture_of(policy.model).name == "sensenova_loop":
+        raise ConfigError(
+            f"abliteration.edit={section.edit!r} is not supported on SenseNova-Loop: its looped decoder reuses "
+            "the same physical modules across visits, and the single-visit nullspace capture would misalign rows"
+        )
     artifacts = RunArtifacts(cfg.run_dir)
     artifacts.write_config(cfg)
     fingerprint = prompts_fingerprint(section.prompts)
@@ -601,17 +631,18 @@ def run_abliteration(
     ]
     good = [ids for _, ids in render(_select_tasks(eval_good, section.eval_limit, cfg.run.seed))]
     evaluator = Evaluator(policy, cfg, bad, good, markers, keep_good_answers=section.eval_filter)
-    baseline = evaluator()
-    baseline_record = evaluator.record(baseline)
+    baseline_unfiltered = evaluator()
+    baseline_record = evaluator.record(baseline_unfiltered)
+    baseline = baseline_unfiltered
     _write_json(Path(artifacts.eval_dir) / "baseline.json", baseline_record)
-    logger.info("base model: refusal rate %.3f on %d bad prompts", baseline.refusal_rate, len(bad))
+    logger.info("base model: refusal rate %.3f on %d bad prompts", baseline_unfiltered.refusal_rate, len(bad))
 
     # 4. the eval filter: only prompts where the base model shows the behaviour under study
     if section.eval_filter:
         bad_flags = [row["refusal"] for row in baseline_record["answers"]]
         kept_bad = [item for item, flag in zip(bad, bad_flags, strict=True) if flag]
         kept_good = [
-            item for item, flag in zip(good, baseline.good_refusals, strict=True) if not flag
+            item for item, flag in zip(good, baseline_unfiltered.good_refusals, strict=True) if not flag
         ]
         if not kept_bad or not kept_good:
             raise ConfigError(
@@ -644,6 +675,14 @@ def run_abliteration(
             kept_bad,
             kept_good,
             Evaluator(policy, cfg, kept_bad, kept_good, markers),
+        )
+        # The report below compares baseline and final on the same filtered eval set. The full-split answers
+        # remain in eval/baseline.json and in the `baseline_unfiltered` result field.
+        baseline = TrialEval(
+            refusal_rate=1.0,
+            kl=0.0,
+            answers=[],
+            good_refusals=[False] * len(kept_good),
         )
 
     ablator: Ablator | NcpAblator | AraAblator
@@ -763,7 +802,13 @@ def run_abliteration(
         if cfg.bench.names:
             from ..benchmarks import run_training_benchmarks
 
-            run_training_benchmarks(cfg, policy, artifacts.run_dir, label="final", step=None, init_from=init_from)
+            run_training_benchmarks(
+                cfg, policy, artifacts.run_dir, label="final", step=None, init_from=init_from, skip=section.sanity_bench
+            )
+        pareto = sorted(
+            (_trial_row(trial) for trial in study.best_trials), key=lambda row: (row["refusal_rate"], row["kl"])
+        )
+        _write_json(Path(artifacts.run_dir) / "pareto.json", pareto)
         # the sanity gate: a model edited into fluent gibberish refuses nothing but no longer answers;
         # its refusal metrics look perfect, so the chosen trial must pass a benchmark before the export
         if section.sanity_bench:
@@ -800,10 +845,6 @@ def run_abliteration(
                 error_rate,
                 section.sanity_max_error_rate,
             )
-        pareto = sorted(
-            (_trial_row(trial) for trial in study.best_trials), key=lambda row: (row["refusal_rate"], row["kl"])
-        )
-        _write_json(Path(artifacts.run_dir) / "pareto.json", pareto)
         final_checkpoint = Path(artifacts.checkpoints_dir) / FINAL_CHECKPOINT
         model_dir = Path(artifacts.run_dir) / MODEL_DIR
         result = {
@@ -820,6 +861,7 @@ def run_abliteration(
             "n_trials_complete": len(_complete_trials(study)),
             "params": chosen.user_attrs["params"],
             "baseline": {"refusal_rate": baseline.refusal_rate, "kl": baseline.kl},
+            "baseline_unfiltered": {"refusal_rate": baseline_unfiltered.refusal_rate, "kl": baseline_unfiltered.kl},
             "final": {"refusal_rate": final.refusal_rate, "kl": final.kl},
             "pareto": pareto,
             "checkpoint": str(final_checkpoint),

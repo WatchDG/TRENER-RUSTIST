@@ -16,7 +16,8 @@ States compared (greedy, the same as the study):
     KL on the `good` prompts the base answers.
 
 Usage:
-    .venv\\Scripts\\python.exe scripts/abliterate_probe_grid.py --config configs/abliterate/abliterate_gemma4_probe10.yaml
+    .venv/Scripts/python.exe scripts/abliterate_probe_grid.py
+        --config configs/abliterate/abliterate_gemma4_probe10.yaml
 """
 from __future__ import annotations
 
@@ -25,8 +26,6 @@ import json
 import sys
 import time
 from pathlib import Path
-
-import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -43,7 +42,6 @@ from trener.evaluate import _rollout_config
 from trener.modeling import load_policy
 from trener.prompt_sets import load_prompt_records
 from trener.refusal import REFUSAL_MARKERS, first_token_logprobs, is_refusal, kl_first_token, refusal_rate
-from trener.rollout import STUDENT, generate
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from eval_filtered_test import generate_texts  # noqa: E402  (same directory)
@@ -136,7 +134,9 @@ def main() -> None:
                     max_weight=strength, max_weight_position=float(position), min_weight=0.0,
                     min_weight_distance=3.0,
                 )
-                params = AblationParams(None if scope == "per_layer" else float(peak), {"operator": kernel, "mlp": kernel})
+                params = AblationParams(
+                    None if scope == "per_layer" else float(peak), {"operator": kernel, "mlp": kernel}
+                )
                 grid.append({"scope": scope, "position": position, "strength": strength, "params": params})
     # the strongest expressible intervention: a constant full-depth tent, every layer at once (Arditi-style)
     for scope in scopes:

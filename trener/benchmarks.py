@@ -532,11 +532,12 @@ def run_training_benchmarks(
     label: str,
     step: int | None,
     init_from: str | Path | None = None,
+    skip: str | None = None,
 ) -> list[Path]:
     """Measures the current weights on every `bench.names` benchmark; reports in `<run_dir>/bench/<benchmark>/`.
 
     A repeated measurement with the same label (a resumed run) overwrites the report.
-    `<run_dir>/bench/summary.md` is rewritten after every measurement.
+    `<run_dir>/bench/summary.md` is rewritten after every measurement. `skip` omits one benchmark measured separately.
     """
     if not cfg.bench.names:
         return []
@@ -546,6 +547,8 @@ def run_training_benchmarks(
         run["init_from"] = _display_path(init_from)
     written: list[Path] = []
     for name in cfg.bench.names:
+        if skip and name == skip:
+            continue
         report, completions = run_benchmark(
             policy, name, cfg.bench, label=label, rollout=cfg.rollout, model={"path": cfg.model.path}, run=run
         )

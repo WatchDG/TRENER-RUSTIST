@@ -507,7 +507,9 @@ def test_trainable_groups_and_lora_exclude_each_other() -> None:
     validate_config(_config_with(lora__enabled=True, lora__modules=["language", "vision"]))
 
 
-@pytest.mark.parametrize("path", ["configs/smoke/smoke_lfm3_vl_rust_code_jolt.yaml", "configs/smoke/smoke_sft_lfm3_vl.yaml"])
+@pytest.mark.parametrize(
+    "path", ["configs/smoke/smoke_lfm3_vl_rust_code_jolt.yaml", "configs/smoke/smoke_sft_lfm3_vl.yaml"]
+)
 def test_vision_presets_load(project_root: Path, path: str) -> None:
     cfg = load_config(project_root / path)
     assert cfg.model.path == project_root / "models" / "LFM3-VL-2B"
