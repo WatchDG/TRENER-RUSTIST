@@ -21,8 +21,8 @@ Module groups (`model.trainable`, `lora.modules`):
 * `audio` — `model.audio_tower` and `model.embed_audio` (hearing; the model does not speak).
 
 `model.language_layers: [embeddings]` also trains the per-layer table and `per_layer_model_projection`. The final
-logits are soft-capped (`final_logit_softcapping`); scoring applies the same cap. The fused loss head does not, so
-it is not used for this model.
+logits are soft-capped (`final_logit_softcapping`); scoring applies the same cap — the fused loss head included
+(`trener.head` folds the diagonal cap Jacobian into the gradient it writes over the logits).
 
 An image is a fixed budget of soft tokens (70, 140, 280, 560 or 1120; the checkpoint's default is 280).
 `model.image_max_tokens` selects that budget when it is one of those values; otherwise the checkpoint's budget is

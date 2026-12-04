@@ -150,8 +150,8 @@ def _flat_logprobs(
 
     `fused` — the fused head (`trener.head`) where it applies: with gradient, without `bias`, on CUDA.
     """
-    if cap is None and fused and grad and bias is None and fused_head_applies(hidden, lm_head):
-        return fused_logprobs(hidden, targets, lm_head, chunk)
+    if fused and grad and bias is None and fused_head_applies(hidden, lm_head):
+        return fused_logprobs(hidden, targets, lm_head, chunk, cap)
     pieces = [
         _chunk_logprobs(
             hidden[offset : offset + chunk],

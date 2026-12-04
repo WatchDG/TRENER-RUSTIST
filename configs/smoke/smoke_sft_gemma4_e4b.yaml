@@ -24,7 +24,7 @@ sft:
   max_tokens: 512
   rows_per_step: 1
   eval_tasks: false
-  fused_loss: false
+  fused_loss: true    # the soft-capped head is supported since the cap-aware Triton kernel
 optim:
   lr: 2.0e-5
   optimizer: adafactor

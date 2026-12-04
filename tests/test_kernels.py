@@ -142,19 +142,23 @@ def test_conv_kernel_matches_in_packed_training(tokenizer: Any, tiny_lfm3_policy
 @CUDA
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("positions", [1, 700, 2500])
-def test_fused_head_matches_reference(dtype: torch.dtype, positions: int) -> None:
-    """Values and gradients of the fused head against `_flat_logprobs` with a uniform weight per position."""
+@pytest.mark.parametrize("cap", [None, 30.0])
+def test_fused_head_matches_reference(dtype: torch.dtype, positions: int, cap: float | None) -> None:
+    """Values and gradients of the fused head against `_flat_logprobs` with a uniform weight per position.
+
+    `cap` — the final-logit soft cap of Gemma 4: the wider hidden scale exercises the saturation of tanh.
+    """
     torch.manual_seed(0)
     vocab, width, chunk = 5003, 64, 1024
     head = torch.nn.Linear(width, vocab, bias=False, device="cuda", dtype=dtype)
-    hidden = torch.randn(positions, width, device="cuda", dtype=dtype)
+    hidden = torch.randn(positions, width, device="cuda", dtype=dtype) * (3.0 if cap else 1.0)
     targets = torch.randint(0, vocab, (positions,), device="cuda")
     weight = -0.37
 
     def run(fused: bool) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         head.weight.grad = None
         leaf = hidden.detach().clone().requires_grad_(True)
-        logp = _flat_logprobs(leaf, targets, head, chunk, grad=True, fused=fused)
+        logp = _flat_logprobs(leaf, targets, head, chunk, grad=True, fused=fused, cap=cap)
         (weight * logp).sum().backward()
         return logp.detach(), leaf.grad, head.weight.grad.clone()
 

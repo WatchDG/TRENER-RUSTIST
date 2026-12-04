@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reference within noise (3.59 s vs 3.51 s median) but reserved VRAM 15.6 GB instead of 16.9 GB — the memory
   headroom is the reason to keep the option, the speed is not there yet (per-row `BlockMask` creation costs
   ~4 ms per unique row layout; an analytic mask construction is the known follow-up).
+- The fused loss head (`sft.fused_loss`) supports the final-logit soft cap of Gemma 4: the kernel applies
+  `cap · tanh(x / cap)` in fp32 and folds the diagonal cap Jacobian `(1 − tanh²(x / cap))` into the gradient
+  it writes over the logits, so the three-matmul structure is unchanged. Values and gradients match the
+  reference path in fp32 up to ~1e-6; the Gemma 4 smoke presets enable it.
 
 ### Changed
 

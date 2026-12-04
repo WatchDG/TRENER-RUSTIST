@@ -244,7 +244,9 @@ def test_flex_attention_matches_document_path(window: int | None) -> None:
     torch.manual_seed(0)
     module = SimpleNamespace(num_key_value_groups=heads // kv_heads, is_causal=True)
     inputs = [
-        torch.randn(1, heads if i == 0 else kv_heads, total, dim, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+        torch.randn(
+            1, heads if i == 0 else kv_heads, total, dim, device="cuda", dtype=torch.bfloat16, requires_grad=True
+        )
         for i in range(3)
     ]
     kwargs = dict(scaling=None, sliding_window=window, **{DOCUMENTS_KWARG: documents})
